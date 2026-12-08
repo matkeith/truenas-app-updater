@@ -36,3 +36,6 @@ secrets/
 *.pem
 *.p12
 *.pfx
+
+# Runtime lock files
+*.toml.lock
