@@ -1,10 +1,26 @@
 # truenas-app-updater
+
 Playback-aware automatic application updater for TrueNAS SCALE, written in Rust.
+Uses the TrueNAS 27 JSON-RPC WebSocket API directly; no midclt, SSH, Python
+or Docker socket required. Intended for TrueNAS-managed apps, including custom YAML apps.
+
+**Development status:** experimental; do not schedule live upgrades until
+compilation, offline tests, and read-only integration tests have passed.
+
+## Build and test
+
+Install stable Rust on a development computer, then:
+
+```sh
+cargo test
+cargo build --release
+```
+
+Unit tests and a local mock WebSocket server require no TrueNAS access.
+Native TLS roots are loaded from the operating system. The binary is intended
+to run on Linux or Windows; cross-platform compilation is subject to CI verification.
 
 ## Private configuration
-
-The repository contains `config.example.toml` with placeholder values only.
-Create your private configuration on the computer running the updater:
 
 ```sh
 (umask 077; cp -n config.example.toml config.toml)
@@ -12,21 +28,90 @@ chmod 600 config.toml
 git check-ignore -v config.toml
 ```
 
-Edit `config.toml` locally to enter your Plex token, Jellyfin API key,
-server URLs and application allowlist. Never paste real credentials into
-the example file, source code, issues, logs or CI workflow.
+On Windows copy the example to config.toml and restrict its NTFS permissions
+to your account. Unix permissions are checked by the program; Windows ACLs
+are not checked automatically.
 
-The planned CLI accepts `--config /absolute/path/to/config.toml`.
-On TrueNAS keep the production configuration and executable in a persistent
-root-controlled directory. The private file should be root-owned with mode
-0600; the directory should not be writable by untrusted users.
+Edit the private file locally. Set the TrueNAS management URL (for example
+wss://nas.example.local/api/current), username and API key associated with
+that user. Set Plex/Jellyfin URLs, tokens and exact TrueNAS application IDs.
+Use HTTPS for remote media APIs; plain HTTP sends their tokens without transport
+encryption and should be limited to trusted local loopback connections.
+The program accepts HTTP media URLs for compatibility. Never expose any of these
+management APIs to the public internet.
 
-`.gitignore` excludes local configuration, the `secrets/` directory,
-environment files and common private key file extensions. These rules do not
-protect secrets that are already tracked or that are force-added to Git.
-If a secret is ever committed, revoke and rotate it promptly.
+TrueNAS authentication uses auth.login_ex with API_KEY_PLAIN over mandatory,
+certificate-validated WSS. This supported mechanism sends the raw key inside
+TLS; SCRAM-SHA-512 is not yet implemented. There is no insecure TLS override,
+automatic authentication downgrade or plain ws:// production connection.
+If using a private CA, install its root certificate in the client OS trust
+store and use a hostname matching the TrueNAS certificate. Create a dedicated
+account with the least privileges required (APPS_READ/APPS_WRITE as appropriate).
+A raw API key created for that account is required, not precomputed SCRAM keys.
 
-The initial updater design uses the local TrueNAS `midclt` client and
-therefore does not need a TrueNAS API key. Native remote authentication
-is planned; its credentials will also remain outside version control.
-The application source and CI workflow have not yet been imported.
+Only placeholders belong in config.example.toml. Never commit real credentials,
+private URLs, logs containing credentials or secret key files. Git ignores
+config.toml, config.local.toml, config.private.toml, secrets/, common key
+extensions, and runtime lock files. Git ignore does not protect already
+tracked or force-added files. Rotate any accidentally committed credentials.
+
+## Read-only integration tests
+
+```sh
+cargo run -- --list-apps
+cargo run -- --check-playback
+cargo run -- --dry-run
+```
+
+List apps tests TrueNAS authentication and app.query. Playback testing
+queries Plex and Jellyfin independently and exits nonzero if either is busy
+or unverified. Test idle, playing and paused sessions. Dry run is the default
+and never submits an upgrade. Set a conservative allowlist of exact app IDs.
+Apps needing manual action and apps not in RUNNING state are skipped.
+
+## Live upgrades (only after testing)
+
+```sh
+cargo run -- --apply
+```
+
+Catalog upgrades use app.upgrade; custom apps and image-only updates use
+app.pull_images with redeploy enabled. TrueNAS 27 returns the final result
+of the job on the original JSON-RPC request. The updater waits for that
+result and then checks RUNNING state. Catalog upgrades may request host-path
+snapshots; custom image pulls do not create backups automatically. No automatic
+rollback is implemented. A pinned Docker tag will not be changed to a new tag.
+
+Plex and Jellyfin are checked immediately before submission. Paused sessions
+count as active. Failed authentication, malformed responses and unavailable
+media APIs cause deferral. Configure shared_playback_dependencies to protect
+apps such as reverse proxies that should wait until both servers are idle.
+A new playback session may still start after the check.
+
+An uncertain or failed upgrade stops the run. A timed-out job may continue on
+TrueNAS; inspect Jobs before rerunning. The lock prevents overlapping processes
+using the same configuration file on the same host, not on different computers.
+Use exactly one scheduled updater per TrueNAS server. Do not run scheduled
+upgrades during maintenance or while testing live upgrades from another host.
+
+## Deployment
+
+The updater can run from a separate computer or from a persistent directory
+on TrueNAS. There is no need to install Rust on TrueNAS itself. Build a compatible
+binary elsewhere, deploy it and its private configuration, and schedule:
+
+```sh
+/mnt/POOL/scripts/truenas-app-updater --config /mnt/POOL/scripts/config.toml --apply
+```
+
+Example cron schedule: 0 */4 * * *. Restrict the directory and configuration
+to the account running the updater. A local root account is not necessary
+for API authentication if a less privileged account can execute the binary
+and read its configuration. Do not enable cron until real integration testing
+has succeeded. Check the job and cron logs for failures.
+
+## References
+
+- [TrueNAS 27 API](https://api.truenas.com/v27.0/)
+- [Authentication](https://api.truenas.com/v27.0/api_methods_auth.login_ex.html)
+- [Job semantics](https://api.truenas.com/v27.0/jobs.html)
