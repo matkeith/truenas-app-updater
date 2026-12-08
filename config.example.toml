@@ -1,0 +1,24 @@
+# Copy to config.toml and set permissions to 0600.
+# Never commit actual credentials or private server addresses.
+# Use exact TrueNAS app names from midclt call app.query.
+allowlist = ["sonarr", "radarr", "prowlarr", "tautulli", "sabnzbd", "seerr", "openspeedtest", "plex", "jellyfin"]
+# Optional: apps that must wait until BOTH media servers are idle.
+shared_playback_dependencies = []
+snapshot_hostpaths = true
+http_timeout_seconds = 15
+health_timeout_seconds = 120
+midclt_path = "/usr/bin/midclt"
+
+[plex]
+app = "plex"
+url = "http://127.0.0.1:32400"
+token = "REPLACE_ME"
+
+[jellyfin]
+app = "jellyfin"
+url = "http://127.0.0.1:8096"
+token = "REPLACE_ME"
+
+# Native remote TrueNAS authentication is planned, not supported yet.
+# Future TrueNAS credentials must also be kept in config.toml or
+# an ignored secrets/ directory, never in this template.
