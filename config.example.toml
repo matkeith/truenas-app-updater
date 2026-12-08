@@ -9,7 +9,8 @@ job_timeout_seconds = 3600
 health_timeout_seconds = 120
 
 [truenas]
-url = "wss://truenas.example.local/api/current"
+# Pin the stable API version; /api/current is intentionally not accepted.
+url = "wss://truenas.example.local/api/v27.0.0"
 username = "app-updater"
 api_key = "REPLACE_ME"
 
