@@ -1,11 +1,20 @@
 # truenas-app-updater
 
 Playback-aware automatic application updater for TrueNAS SCALE, written in Rust.
-Uses the TrueNAS 27 JSON-RPC WebSocket API directly; no midclt, SSH, Python
+Uses the TrueNAS v27.0.0 JSON-RPC WebSocket API directly; no midclt, SSH, Python
 or Docker socket required. Intended for TrueNAS-managed apps, including custom YAML apps.
 
 **Development status:** experimental; do not schedule live upgrades until
 compilation, offline tests, and read-only integration tests have passed.
+
+## API compatibility
+
+The updater explicitly targets stable TrueNAS API v27.0.0 (released December 8, 2026).
+Use the exact WebSocket path `/api/v27.0.0`. The client rejects `/api/current`
+and other API versions rather than silently changing API contracts on an OS upgrade.
+Future TrueNAS releases can be supported once their API contracts have been reviewed
+and tested. A server must expose the pinned version; no automatic fallback is attempted.
+See [version-specific API documentation](https://api.truenas.com/v27.0/).
 
 ## Build and test
 
@@ -33,7 +42,7 @@ to your account. Unix permissions are checked by the program; Windows ACLs
 are not checked automatically.
 
 Edit the private file locally. Set the TrueNAS management URL (for example
-wss://nas.example.local/api/current), username and API key associated with
+wss://nas.example.local/api/v27.0.0), username and API key associated with
 that user. Set Plex/Jellyfin URLs, tokens and exact TrueNAS application IDs.
 Use HTTPS for remote media APIs; plain HTTP sends their tokens without transport
 encryption and should be limited to trusted local loopback connections.
