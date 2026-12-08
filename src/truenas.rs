@@ -49,6 +49,8 @@ pub struct Client<S = MaybeTlsStream<TcpStream>> {
     next_id: u64,
 }
 
+const API_PATH: &str = "/api/v27.0.0";
+
 fn validate_url(url: &str) -> Result<()> {
     let url = reqwest::Url::parse(url).map_err(|_| anyhow!("Invalid TrueNAS URL"))?;
     if url.scheme() != "wss"
@@ -59,6 +61,9 @@ fn validate_url(url: &str) -> Result<()> {
         || url.fragment().is_some()
     {
         bail!("TrueNAS requires a wss:// URL without embedded credentials");
+    }
+    if url.path() != API_PATH {
+        bail!("Unsupported TrueNAS API endpoint; use {API_PATH} (no automatic version fallback)");
     }
     Ok(())
 }
@@ -163,10 +168,14 @@ mod tests {
 
     #[test]
     fn requires_tls_and_rejects_url_secrets() {
-        assert!(validate_url("wss://nas.example/api/current").is_ok());
-        assert!(validate_url("ws://nas.example/api/current").is_err());
-        assert!(validate_url("wss://user:secret@nas.example/api/current").is_err());
-        assert!(validate_url("wss://nas.example/api/current?token=secret").is_err());
+        assert!(validate_url("wss://nas.example/api/v27.0.0").is_ok());
+        assert!(validate_url("wss://nas.example:443/api/v27.0.0").is_ok());
+        assert!(validate_url("wss://nas.example/api/current").is_err());
+        assert!(validate_url("wss://nas.example/api/v27.1.0").is_err());
+        assert!(validate_url("wss://nas.example/api/v28.0.0").is_err());
+        assert!(validate_url("ws://nas.example/api/v27.0.0").is_err());
+        assert!(validate_url("wss://user:secret@nas.example/api/v27.0.0").is_err());
+        assert!(validate_url("wss://nas.example/api/v27.0.0?token=secret").is_err());
     }
 
     #[test]
