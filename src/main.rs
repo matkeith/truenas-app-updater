@@ -317,7 +317,10 @@ async fn run_app_updater(cli_arguments: CliArguments) -> Result<()> {
         fs::canonicalize(&cli_arguments.config).context("Configuration file not found")?;
     let updater_config = load_and_validate_config(&config_path)?;
     initialize_logging(updater_config.debug_logging || cli_arguments.debug)?;
-    info!("Starting TrueNAS App Updater v{}", env!("CARGO_PKG_VERSION"));
+    info!(
+        "Starting TrueNAS App Updater v{}",
+        env!("CARGO_PKG_VERSION")
+    );
     debug!(
         "Configuration validated: allowlisted_apps={} shared_dependencies={} http_timeout_s={} rpc_timeout_s={} job_timeout_s={} health_timeout_s={}",
         updater_config.allowlist.len(),
@@ -415,7 +418,10 @@ async fn run_app_updater(cli_arguments: CliArguments) -> Result<()> {
             skipped_app_count += 1;
             continue;
         }
-        debug!("Refreshing upgrade eligibility for app {:?}", upgrade_candidate.id);
+        debug!(
+            "Refreshing upgrade eligibility for app {:?}",
+            upgrade_candidate.id
+        );
         // Refresh state before making the playback check and submitting an upgrade.
         let Some(application) = truenas_client
             .fetch_installed_apps(rpc_timeout)
@@ -425,12 +431,18 @@ async fn run_app_updater(cli_arguments: CliArguments) -> Result<()> {
                 application.id == upgrade_candidate.id && application.is_eligible_for_upgrade()
             })
         else {
-            debug!("Skipping app {:?}: no longer eligible or present", upgrade_candidate.id);
+            debug!(
+                "Skipping app {:?}: no longer eligible or present",
+                upgrade_candidate.id
+            );
             skipped_app_count += 1;
             continue;
         };
         if !is_app_upgrade_safe_for_playback(&updater_config, &http_client, &application).await {
-            info!("Deferring {}: active or unverified playback", application.id);
+            info!(
+                "Deferring {}: active or unverified playback",
+                application.id
+            );
             deferred_app_count += 1;
             continue;
         }
@@ -455,7 +467,10 @@ async fn run_app_updater(cli_arguments: CliArguments) -> Result<()> {
                     application.id
                 )
             })?;
-        debug!("Upgrade RPC completed; verifying state for app {:?}", application.id);
+        debug!(
+            "Upgrade RPC completed; verifying state for app {:?}",
+            application.id
+        );
         let health_check_deadline =
             Instant::now() + Duration::from_secs(updater_config.health_timeout_seconds);
         loop {
@@ -528,14 +543,16 @@ mod tests {
         let previous_config: UpdaterConfig = toml::from_str(&previous_config).unwrap();
         assert!(!previous_config.debug_logging);
 
-        let verbose_config = example_config.replace("debug_logging = false", "debug_logging = true");
+        let verbose_config =
+            example_config.replace("debug_logging = false", "debug_logging = true");
         let verbose_config: UpdaterConfig = toml::from_str(&verbose_config).unwrap();
         assert!(verbose_config.debug_logging);
     }
 
     #[test]
     fn debug_cli_flag_enables_verbose_logging_for_one_run() {
-        let cli_arguments = CliArguments::try_parse_from(["updater", "--debug", "--dry-run"]).unwrap();
+        let cli_arguments =
+            CliArguments::try_parse_from(["updater", "--debug", "--dry-run"]).unwrap();
         assert!(cli_arguments.debug);
         assert!(!cli_arguments.apply);
     }

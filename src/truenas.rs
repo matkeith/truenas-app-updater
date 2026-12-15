@@ -4,7 +4,10 @@ use log::{debug, info};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
-use tokio::{net::TcpStream, time::{timeout, Instant}};
+use tokio::{
+    net::TcpStream,
+    time::{timeout, Instant},
+};
 use tokio_tungstenite::{connect_async, tungstenite::Message, MaybeTlsStream, WebSocketStream};
 
 #[derive(Deserialize)]
@@ -85,7 +88,10 @@ impl TrueNasApiClient {
         }
         // The rustls native roots feature validates the certificate and hostname.
         let connection_started = Instant::now();
-        debug!("Opening TrueNAS WebSocket; timeout_s={}", request_timeout.as_secs());
+        debug!(
+            "Opening TrueNAS WebSocket; timeout_s={}",
+            request_timeout.as_secs()
+        );
         let (websocket_connection, _) = timeout(
             request_timeout,
             connect_async(connection_config.url.as_str()),
@@ -95,7 +101,10 @@ impl TrueNasApiClient {
         .map_err(|_| {
             anyhow!("TrueNAS WebSocket connection failed (check URL, network and TLS trust)")
         })?;
-        debug!("TrueNAS TLS/WebSocket handshake completed; elapsed_ms={}", connection_started.elapsed().as_millis());
+        debug!(
+            "TrueNAS TLS/WebSocket handshake completed; elapsed_ms={}",
+            connection_started.elapsed().as_millis()
+        );
         let mut truenas_client = Self {
             websocket_connection,
             next_request_id: 0,
@@ -216,7 +225,10 @@ where
         let rpc_result = self
             .send_rpc_request_and_wait_for_response(rpc_method, rpc_parameters, request_timeout)
             .await?;
-        debug!("Upgrade RPC returned for app {:?}; validating result", application.id);
+        debug!(
+            "Upgrade RPC returned for app {:?}; validating result",
+            application.id
+        );
         match rpc_method {
             "app.pull_images" if rpc_result.is_null() => Ok(()),
             "app.upgrade" if rpc_result["id"].as_str() == Some(application.id.as_str()) => Ok(()),
