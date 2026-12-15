@@ -26,13 +26,13 @@ pub struct App {
 }
 
 impl App {
-    pub fn eligible(&self) -> bool {
+    pub fn is_eligible_for_upgrade(&self) -> bool {
         self.state == "RUNNING"
             && !self.action_required
             && (self.upgrade_available || self.image_updates_available)
     }
 
-    pub fn upgrade_request(&self, snapshot: bool) -> (&'static str, Value) {
+    pub fn build_upgrade_request(&self, snapshot: bool) -> (&'static str, Value) {
         if self.custom_app || !self.upgrade_available {
             ("app.pull_images", json!([self.id, {"redeploy": true}]))
         } else {
@@ -51,7 +51,7 @@ pub struct Client<S = MaybeTlsStream<TcpStream>> {
 
 const API_PATH: &str = "/api/v27.0.0";
 
-fn validate_url(url: &str) -> Result<()> {
+fn validate_api_endpoint_url(url: &str) -> Result<()> {
     let url = reqwest::Url::parse(url).map_err(|_| anyhow!("Invalid TrueNAS URL"))?;
     if url.scheme() != "wss"
         || url.host_str().is_none()
@@ -69,8 +69,8 @@ fn validate_url(url: &str) -> Result<()> {
 }
 
 impl Client {
-    pub async fn connect(settings: &Settings, deadline: Duration) -> Result<Self> {
-        validate_url(&settings.url)?;
+    pub async fn connect_and_authenticate(settings: &Settings, deadline: Duration) -> Result<Self> {
+        validate_api_endpoint_url(&settings.url)?;
         if settings.username.trim().is_empty()
             || settings.api_key.trim().is_empty()
             || settings.api_key == "REPLACE_ME"
@@ -83,7 +83,7 @@ impl Client {
             .map_err(|_| anyhow!("TrueNAS connection timed out"))?
             .map_err(|_| anyhow!("TrueNAS WebSocket connection failed (check URL, network and TLS trust)"))?;
         let mut client = Self { socket, next_id: 0 };
-        let result = client.call(
+        let result = client.send_rpc_request_and_wait_for_response(
             "auth.login_ex",
             json!([{
                 "mechanism": "API_KEY_PLAIN",
@@ -104,7 +104,7 @@ impl<S> Client<S>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    pub async fn call(&mut self, method: &str, params: Value, deadline: Duration) -> Result<Value> {
+    pub async fn send_rpc_request_and_wait_for_response(&mut self, method: &str, params: Value, deadline: Duration) -> Result<Value> {
         self.next_id += 1;
         let id = self.next_id;
         let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
@@ -142,16 +142,16 @@ where
         }).await.map_err(|_| anyhow!("TrueNAS {method} timed out; a submitted job may still be running"))?
     }
 
-    pub async fn apps(&mut self, deadline: Duration) -> Result<Vec<App>> {
-        let result = self.call("app.query", json!([]), deadline).await?;
+    pub async fn fetch_installed_apps(&mut self, deadline: Duration) -> Result<Vec<App>> {
+        let result = self.send_rpc_request_and_wait_for_response("app.query", json!([]), deadline).await?;
         serde_json::from_value(result).map_err(|_| anyhow!("Unexpected app.query response schema"))
     }
 
-    pub async fn upgrade(&mut self, app: &App, snapshot: bool, deadline: Duration) -> Result<()> {
-        let (method, params) = app.upgrade_request(snapshot);
+    pub async fn upgrade_app_and_wait_for_completion(&mut self, app: &App, snapshot: bool, deadline: Duration) -> Result<()> {
+        let (method, params) = app.build_upgrade_request(snapshot);
         // TrueNAS 27 sends the final method result after a job completes,
         // not the legacy immediate integer job ID.
-        let result = self.call(method, params, deadline).await?;
+        let result = self.send_rpc_request_and_wait_for_response(method, params, deadline).await?;
         match method {
             "app.pull_images" if result.is_null() => Ok(()),
             "app.upgrade" if result["id"].as_str() == Some(app.id.as_str()) => Ok(()),
@@ -167,34 +167,34 @@ mod tests {
     use tokio_tungstenite::accept_async;
 
     #[test]
-    fn requires_tls_and_rejects_url_secrets() {
-        assert!(validate_url("wss://nas.example/api/v27.0.0").is_ok());
-        assert!(validate_url("wss://nas.example:443/api/v27.0.0").is_ok());
-        assert!(validate_url("wss://nas.example/api/current").is_err());
-        assert!(validate_url("wss://nas.example/api/v27.1.0").is_err());
-        assert!(validate_url("wss://nas.example/api/v28.0.0").is_err());
-        assert!(validate_url("ws://nas.example/api/v27.0.0").is_err());
-        assert!(validate_url("wss://user:secret@nas.example/api/v27.0.0").is_err());
-        assert!(validate_url("wss://nas.example/api/v27.0.0?token=secret").is_err());
+    fn api_endpoint_requires_tls_and_supported_version_without_credentials() {
+        assert!(validate_api_endpoint_url("wss://nas.example/api/v27.0.0").is_ok());
+        assert!(validate_api_endpoint_url("wss://nas.example:443/api/v27.0.0").is_ok());
+        assert!(validate_api_endpoint_url("wss://nas.example/api/current").is_err());
+        assert!(validate_api_endpoint_url("wss://nas.example/api/v27.1.0").is_err());
+        assert!(validate_api_endpoint_url("wss://nas.example/api/v28.0.0").is_err());
+        assert!(validate_api_endpoint_url("ws://nas.example/api/v27.0.0").is_err());
+        assert!(validate_api_endpoint_url("wss://user:secret@nas.example/api/v27.0.0").is_err());
+        assert!(validate_api_endpoint_url("wss://nas.example/api/v27.0.0?token=secret").is_err());
     }
 
     #[test]
-    fn chooses_correct_upgrade_method() {
+    fn selects_upgrade_method_and_checks_app_eligibility() {
         let mut app = App {
             id: "plex".into(), name: "plex".into(), state: "RUNNING".into(),
             custom_app: true, upgrade_available: true, image_updates_available: true,
             action_required: false,
         };
-        assert_eq!(app.upgrade_request(true).0, "app.pull_images");
+        assert_eq!(app.build_upgrade_request(true).0, "app.pull_images");
         app.custom_app = false;
-        assert_eq!(app.upgrade_request(true).0, "app.upgrade");
-        assert!(app.eligible());
+        assert_eq!(app.build_upgrade_request(true).0, "app.upgrade");
+        assert!(app.is_eligible_for_upgrade());
         app.action_required = true;
-        assert!(!app.eligible());
+        assert!(!app.is_eligible_for_upgrade());
     }
 
     #[tokio::test]
-    async fn waits_for_matching_final_response_ignoring_notifications() {
+    async fn rpc_request_ignores_notifications_and_waits_for_matching_response() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -211,10 +211,10 @@ mod tests {
                 socket.send(Message::Text(reply.to_string().into())).await.unwrap();
             }
         });
-        // Local mock only; production connect() enforces WSS.
+        // Local mock only; production connect_and_authenticate() enforces WSS.
         let (socket, _) = connect_async(format!("ws://{addr}")).await.unwrap();
         let mut client = Client {socket, next_id:0};
-        let result = client.call("app.pull_images", json!(["plex",{"redeploy":true}]), Duration::from_secs(5)).await.unwrap();
+        let result = client.send_rpc_request_and_wait_for_response("app.pull_images", json!(["plex",{"redeploy":true}]), Duration::from_secs(5)).await.unwrap();
         assert!(result.is_null());
         server.await.unwrap();
     }
