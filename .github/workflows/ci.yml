@@ -30,6 +30,25 @@ jobs:
         run: cargo +stable build --release --locked
       - name: Smoke test release executable
         run: ./target/release/${{ matrix.binary }} --version
+      - name: Debian 13 compatibility smoke test
+        if: matrix.platform == 'linux-x86_64'
+        shell: bash
+        run: |
+          docker run --rm \
+            --network none \
+            --mount "type=bind,source=${GITHUB_WORKSPACE}/target/release/truenas-app-updater,target=/usr/local/bin/truenas-app-updater,readonly" \
+            debian:13-slim \
+            sh -ec '
+              echo "Debian version:"
+              cat /etc/debian_version
+              echo "GLIBC version:"
+              ldd --version
+              echo "Executable dependencies:"
+              ldd /usr/local/bin/truenas-app-updater
+              echo "Testing executable:"
+              truenas-app-updater --version
+              truenas-app-updater --help
+            '
       - name: Stage executable
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
