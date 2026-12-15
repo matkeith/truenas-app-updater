@@ -111,6 +111,11 @@ All GitHub Actions checks must pass before merging. Formatting and Clippy are
 mandatory CI checks: a formatting violation or any Clippy warning fails the
 workflow. Resolve both before submitting or merging changes.
 
+Linux CI also requires the release executable to pass an offline Debian 13
+compatibility smoke test in `debian:13-slim`, with networking disabled and the
+executable mounted read-only. A failure blocks binary publication. This check
+verifies runtime startup and library compatibility, not live TrueNAS API behavior.
+
 ## 8. Dependencies
 
 Commit Cargo.lock with Cargo.toml. Use locked dependency resolution for builds
