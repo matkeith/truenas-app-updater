@@ -58,14 +58,14 @@ enum Server {
 }
 
 impl Server {
-    fn name(self) -> &'static str {
+    fn display_name(self) -> &'static str {
         match self {
             Self::Plex => "Plex",
             Self::Jellyfin => "Jellyfin",
         }
     }
 
-    fn count(self, response: &Value) -> Result<u64> {
+    fn parse_active_playback_session_count(self, response: &Value) -> Result<u64> {
         match self {
             Self::Plex => {
                 let container = response.get("MediaContainer").context("Missing MediaContainer")?;
@@ -98,8 +98,8 @@ impl Server {
         }
     }
 
-    async fn sessions(self, http: &reqwest::Client, media: &Media) -> Result<u64> {
-        let name = self.name();
+    async fn fetch_active_playback_session_count(self, http: &reqwest::Client, media: &Media) -> Result<u64> {
+        let name = self.display_name();
         if media.token.trim().is_empty() || media.token == "REPLACE_ME" {
             bail!("{name} token is not configured");
         }
@@ -146,11 +146,11 @@ impl Server {
         }
         let json: Value = response.json().await
             .map_err(|_| anyhow!("Invalid {name} JSON response"))?;
-        self.count(&json)
+        self.parse_active_playback_session_count(&json)
     }
 }
 
-fn read_config(path: &Path) -> Result<Config> {
+fn load_and_validate_config(path: &Path) -> Result<Config> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -179,37 +179,37 @@ fn read_config(path: &Path) -> Result<Config> {
     Ok(config)
 }
 
-async fn idle(http: &reqwest::Client, server: Server, media: &Media) -> bool {
-    match server.sessions(http, media).await {
+async fn confirm_media_server_is_idle(http: &reqwest::Client, server: Server, media: &Media) -> bool {
+    match server.fetch_active_playback_session_count(http, media).await {
         Ok(count) => {
-            println!("{}: {count} playback session(s)", server.name());
+            println!("{}: {count} playback session(s)", server.display_name());
             count == 0
         }
         Err(error) => {
-            eprintln!("{}: {error}; cannot confirm idle", server.name());
+            eprintln!("{}: {error}; cannot confirm idle", server.display_name());
             false
         }
     }
 }
 
-async fn playback_safe(config: &Config, http: &reqwest::Client, app: &truenas::App) -> bool {
+async fn is_app_upgrade_safe_for_playback(config: &Config, http: &reqwest::Client, app: &truenas::App) -> bool {
     let shared = config.shared_playback_dependencies.contains(&app.id);
     if (shared || app.id == config.plex.app || app.id == "plex")
-        && !idle(http, Server::Plex, &config.plex).await
+        && !confirm_media_server_is_idle(http, Server::Plex, &config.plex).await
     {
         return false;
     }
     if (shared || app.id == config.jellyfin.app || app.id == "jellyfin")
-        && !idle(http, Server::Jellyfin, &config.jellyfin).await
+        && !confirm_media_server_is_idle(http, Server::Jellyfin, &config.jellyfin).await
     {
         return false;
     }
     true
 }
 
-async fn run(args: Args) -> Result<()> {
+async fn run_app_updater(args: Args) -> Result<()> {
     let path = fs::canonicalize(&args.config).context("Configuration file not found")?;
-    let config = read_config(&path)?;
+    let config = load_and_validate_config(&path)?;
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(config.http_timeout_seconds))
         .redirect(reqwest::redirect::Policy::none())
@@ -217,8 +217,8 @@ async fn run(args: Args) -> Result<()> {
         .context("Cannot initialize media API HTTP client")?;
 
     if args.check_playback {
-        let plex = idle(&http, Server::Plex, &config.plex).await;
-        let jellyfin = idle(&http, Server::Jellyfin, &config.jellyfin).await;
+        let plex = confirm_media_server_is_idle(&http, Server::Plex, &config.plex).await;
+        let jellyfin = confirm_media_server_is_idle(&http, Server::Jellyfin, &config.jellyfin).await;
         if !plex || !jellyfin {
             bail!("At least one media server is busy or unverified");
         }
@@ -259,7 +259,7 @@ async fn run(args: Args) -> Result<()> {
             skipped += 1;
             continue;
         };
-        if !playback_safe(&config, &http, &app).await {
+        if !is_app_upgrade_safe_for_playback(&config, &http, &app).await {
             println!("Deferring {}", app.id);
             deferred += 1;
             continue;
@@ -296,7 +296,7 @@ async fn run(args: Args) -> Result<()> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    run(Args::parse()).await
+    run_app_updater(Args::parse()).await
 }
 
 #[cfg(test)]
@@ -305,21 +305,21 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn plex_idle_busy_and_invalid() {
-        assert_eq!(Server::Plex.count(&json!({"MediaContainer":{"size":0}})).unwrap(), 0);
-        assert_eq!(Server::Plex.count(&json!({"MediaContainer":{"size":1,"Metadata":[{"Player":{"state":"paused"}}]}})).unwrap(), 1);
-        assert!(Server::Plex.count(&json!({"MediaContainer":{"size":0,"Metadata":[{}]}})).is_err());
-        assert!(Server::Plex.count(&json!({})).is_err());
+    fn plex_session_count_handles_idle_paused_and_invalid_responses() {
+        assert_eq!(Server::Plex.parse_active_playback_session_count(&json!({"MediaContainer":{"size":0}})).unwrap(), 0);
+        assert_eq!(Server::Plex.parse_active_playback_session_count(&json!({"MediaContainer":{"size":1,"Metadata":[{"Player":{"state":"paused"}}]}})).unwrap(), 1);
+        assert!(Server::Plex.parse_active_playback_session_count(&json!({"MediaContainer":{"size":0,"Metadata":[{}]}})).is_err());
+        assert!(Server::Plex.parse_active_playback_session_count(&json!({})).is_err());
     }
 
     #[test]
-    fn jellyfin_counts_paused_and_playing_but_not_idle_clients() {
-        assert_eq!(Server::Jellyfin.count(&json!([
+    fn jellyfin_session_count_includes_paused_and_playing_but_excludes_idle_clients() {
+        assert_eq!(Server::Jellyfin.parse_active_playback_session_count(&json!([
             {"Id":"a"}, {"Id":"b","NowPlayingItem":{"Id":"film"},"PlayState":{"IsPaused":true}},
             {"Id":"c","NowPlayingItem":{"Id":"show"}}
         ])).unwrap(), 2);
-        assert_eq!(Server::Jellyfin.count(&json!([])).unwrap(), 0);
-        assert!(Server::Jellyfin.count(&json!([{}])).is_err());
-        assert!(Server::Jellyfin.count(&json!({"error":"unauthorized"})).is_err());
+        assert_eq!(Server::Jellyfin.parse_active_playback_session_count(&json!([])).unwrap(), 0);
+        assert!(Server::Jellyfin.parse_active_playback_session_count(&json!([{}])).is_err());
+        assert!(Server::Jellyfin.parse_active_playback_session_count(&json!({"error":"unauthorized"})).is_err());
     }
 }
