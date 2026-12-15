@@ -29,6 +29,11 @@ if required and download the package for your operating system:
 | truenas-app-updater-linux-x86_64 | truenas-app-updater |
 | truenas-app-updater-windows-x86_64 | truenas-app-updater.exe |
 
+> **Windows testing status:** The Windows build is compiled and tested through
+> automated GitHub Actions checks, but has not been personally tested by the
+> maintainer. Real-world Windows integration and operation remain unverified.
+> Treat Windows support as experimental and begin with read-only testing.
+
 These are ZIP downloads containing the executable, README, MIT license, example
 configuration, and SHA256SUMS.txt (a checksum of the executable). They are retained
 for 30 days, subject to repository retention settings. Ignore short-lived

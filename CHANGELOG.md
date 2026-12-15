@@ -32,6 +32,9 @@ to use [Semantic Versioning](https://semver.org/) for releases.
 
 ### Known limitations
 
+- Windows builds receive automated CI checks but have not been personally tested
+  by the maintainer against a live environment.
+
 - Live authentication, playback detection, and actual upgrades remain unverified.
 - SCRAM authentication, automated rollback, and custom-app snapshot automation
   are not implemented.
