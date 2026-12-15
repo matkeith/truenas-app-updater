@@ -1,9 +1,10 @@
 use anyhow::{anyhow, bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
+use log::{debug, info};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
-use tokio::{net::TcpStream, time::timeout};
+use tokio::{net::TcpStream, time::{timeout, Instant}};
 use tokio_tungstenite::{connect_async, tungstenite::Message, MaybeTlsStream, WebSocketStream};
 
 #[derive(Deserialize)]
@@ -75,6 +76,7 @@ impl TrueNasApiClient {
         request_timeout: Duration,
     ) -> Result<Self> {
         validate_api_endpoint_url(&connection_config.url)?;
+        debug!("Validated TrueNAS WSS endpoint and pinned API path {API_PATH}");
         if connection_config.username.trim().is_empty()
             || connection_config.api_key.trim().is_empty()
             || connection_config.api_key == "REPLACE_ME"
@@ -82,6 +84,8 @@ impl TrueNasApiClient {
             bail!("Configure the TrueNAS username and API key first");
         }
         // The rustls native roots feature validates the certificate and hostname.
+        let connection_started = Instant::now();
+        debug!("Opening TrueNAS WebSocket; timeout_s={}", request_timeout.as_secs());
         let (websocket_connection, _) = timeout(
             request_timeout,
             connect_async(connection_config.url.as_str()),
@@ -91,6 +95,7 @@ impl TrueNasApiClient {
         .map_err(|_| {
             anyhow!("TrueNAS WebSocket connection failed (check URL, network and TLS trust)")
         })?;
+        debug!("TrueNAS TLS/WebSocket handshake completed; elapsed_ms={}", connection_started.elapsed().as_millis());
         let mut truenas_client = Self {
             websocket_connection,
             next_request_id: 0,
@@ -112,6 +117,7 @@ impl TrueNasApiClient {
                 "TrueNAS authentication rejected; check account, API key and authentication policy"
             );
         }
+        info!("TrueNAS WebSocket authenticated successfully");
         Ok(truenas_client)
     }
 }
@@ -129,7 +135,12 @@ where
         self.next_request_id += 1;
         let request_id = self.next_request_id;
         let rpc_request = json!({"jsonrpc": "2.0", "id": request_id, "method": rpc_method, "params": rpc_parameters});
-        // Never print requests or raw response errors: they may contain credentials.
+        // Never print requests, parameters, payloads or raw response errors.
+        let request_started = Instant::now();
+        debug!(
+            "RPC request id={request_id} method={rpc_method} timeout_s={}",
+            request_timeout.as_secs()
+        );
         timeout(request_timeout, async {
             self.websocket_connection
                 .send(Message::Text(rpc_request.to_string().into()))
@@ -142,6 +153,7 @@ where
                             .map_err(|_| anyhow!("Invalid JSON-RPC response"))?;
                         if rpc_response.get("id") != Some(&json!(request_id)) {
                             // Includes asynchronous job progress notifications.
+                            debug!("RPC id={request_id}: ignoring unrelated message");
                             continue;
                         }
                         if rpc_response["jsonrpc"].as_str() != Some("2.0") {
@@ -153,6 +165,10 @@ where
                                 rpc_error["code"].as_i64().unwrap_or(-1)
                             );
                         }
+                        debug!(
+                            "RPC response id={request_id} method={rpc_method} elapsed_ms={}",
+                            request_started.elapsed().as_millis()
+                        );
                         return rpc_response
                             .get("result")
                             .cloned()
@@ -200,6 +216,7 @@ where
         let rpc_result = self
             .send_rpc_request_and_wait_for_response(rpc_method, rpc_parameters, request_timeout)
             .await?;
+        debug!("Upgrade RPC returned for app {:?}; validating result", application.id);
         match rpc_method {
             "app.pull_images" if rpc_result.is_null() => Ok(()),
             "app.upgrade" if rpc_result["id"].as_str() == Some(application.id.as_str()) => Ok(()),

@@ -68,6 +68,15 @@ an interruption-free restart. The lock is local to a configuration file
 and host, not a distributed lock. RUNNING state is not equivalent to an
 application-level health probe. No automatic rollback is implemented.
 
+## Logging
+
+The updater initializes an application-only env_logger backend from the
+optional debug_logging configuration flag or the --debug command-line flag.
+Logs go to stderr with UTC timestamps; the app list remains on stdout.
+Diagnostics report RPC metadata and upgrade decisions, not credentials or raw
+wire payloads. Dependency logs are disabled to avoid leaking authentication data.
+Cron or an external log manager can retain and rotate output.
+
 ## Testing
 
 Pure parsing and decision tests use simulated data. A local mock WebSocket

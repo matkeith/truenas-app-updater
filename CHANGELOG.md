@@ -16,6 +16,8 @@ to use [Semantic Versioning](https://semver.org/) for releases.
 - Configurable application allowlist and shared dependency protection.
 - Sequential catalog upgrades and image updates with post-upgrade state checks.
 - Local execution locking, timeouts, and fail-safe error handling.
+- Timestamped operational logging and opt-in verbose debug diagnostics, with
+  application-only log filtering and credential-safe API metadata.
 - Offline unit tests and a mock WebSocket server.
 - Linux and Windows build/test CI.
 - Contribution, security, architecture, formatting, and agent guidance.

@@ -39,3 +39,7 @@ secrets/
 
 # Runtime lock files
 *.toml.lock
+
+# Local operational logs
+*.log
+*.log.*

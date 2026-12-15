@@ -3,6 +3,8 @@
 allowlist = ["sonarr", "radarr", "prowlarr", "tautulli", "sabnzbd", "seerr", "openspeedtest", "plex", "jellyfin"]
 shared_playback_dependencies = []
 snapshot_hostpaths = true
+# Enable verbose diagnostics (never logs API credentials or raw payloads).
+debug_logging = false
 http_timeout_seconds = 15
 rpc_timeout_seconds = 30
 job_timeout_seconds = 3600

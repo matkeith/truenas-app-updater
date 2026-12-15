@@ -64,6 +64,34 @@ config.toml, config.local.toml, config.private.toml, secrets/, common key
 extensions, and runtime lock files. Git ignore does not protect already
 tracked or force-added files. Rotate any accidentally committed credentials.
 
+## Logging
+
+Normal INFO, WARN, and ERROR logs are enabled by default. To enable more verbose
+diagnostics, set the following top-level key in your private config.toml (before
+the [truenas] section):
+
+```toml
+debug_logging = true
+```
+
+Existing configurations without the key default to false. For a single
+invocation, use `--debug`, for example `cargo run -- --debug --dry-run`.
+Logs include UTC timestamps and severity and are written to stderr; the
+application list remains on stdout. Debug logs include RPC method names,
+request IDs, timings, session counts, app eligibility and health checks.
+Third-party wire logging is disabled; API credentials, URLs, request parameters,
+raw response bodies and playback titles are not logged by the logging code.
+
+To retain cron output, append stdout and stderr to a protected local file:
+
+```sh
+umask 077; /mnt/POOL/scripts/truenas-app-updater --config /mnt/POOL/scripts/config.toml --apply >> /mnt/POOL/scripts/updater.log 2>&1
+```
+
+Use a directory writable only by the updater account. Logs may contain app names
+and operational details; review before sharing. Configure log rotation separately
+if retaining logs long-term. There is no built-in file writer or rotation.
+
 ## Read-only integration tests
 
 ```sh
