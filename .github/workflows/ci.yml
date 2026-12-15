@@ -22,3 +22,19 @@ jobs:
         run: cargo +stable test
       - name: Build release
         run: cargo +stable build --release
+
+  code-quality:
+    # Advisory until existing sources pass both checks.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust
+        run: rustup update stable
+      - name: Install formatting and lint tools
+        run: rustup component add rustfmt clippy --toolchain stable
+      - name: Check formatting
+        run: cargo +stable fmt --check
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: cargo +stable clippy --all-targets -- -D warnings
