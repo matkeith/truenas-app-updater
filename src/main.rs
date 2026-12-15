@@ -232,8 +232,8 @@ async fn run_app_updater(args: Args) -> Result<()> {
     FileExt::try_lock_exclusive(&lock).context("Another local updater may already be running")?;
 
     let rpc_timeout = Duration::from_secs(config.rpc_timeout_seconds);
-    let mut client = truenas::Client::connect(&config.truenas, rpc_timeout).await?;
-    let apps = client.apps(rpc_timeout).await?;
+    let mut client = truenas::Client::connect_and_authenticate(&config.truenas, rpc_timeout).await?;
+    let apps = client.fetch_installed_apps(rpc_timeout).await?;
     if args.list_apps {
         for app in apps {
             println!("{} ({}) state={} catalog_update={} image_update={} action_required={}",
@@ -249,13 +249,13 @@ async fn run_app_updater(args: Args) -> Result<()> {
     let mut deferred = 0;
     let mut skipped = 0;
     for candidate in apps {
-        if !candidate.eligible() || !config.allowlist.contains(&candidate.id) {
+        if !candidate.is_eligible_for_upgrade() || !config.allowlist.contains(&candidate.id) {
             skipped += 1;
             continue;
         }
         // Refresh state before making the playback check and submitting an upgrade.
-        let Some(app) = client.apps(rpc_timeout).await?.into_iter()
-            .find(|app| app.id == candidate.id && app.eligible()) else {
+        let Some(app) = client.fetch_installed_apps(rpc_timeout).await?.into_iter()
+            .find(|app| app.id == candidate.id && app.is_eligible_for_upgrade()) else {
             skipped += 1;
             continue;
         };
@@ -264,7 +264,7 @@ async fn run_app_updater(args: Args) -> Result<()> {
             deferred += 1;
             continue;
         }
-        let (method, _) = app.upgrade_request(config.snapshot_hostpaths);
+        let (method, _) = app.build_upgrade_request(config.snapshot_hostpaths);
         if !args.apply {
             println!("Would update {} via {method}", app.id);
             planned += 1;
@@ -272,7 +272,7 @@ async fn run_app_updater(args: Args) -> Result<()> {
         }
         println!("Updating {} via {method}", app.id);
         // Abort the run on an ambiguous or failed upgrade. Never retry automatically.
-        client.upgrade(&app, config.snapshot_hostpaths, Duration::from_secs(config.job_timeout_seconds))
+        client.upgrade_app_and_wait_for_completion(&app, config.snapshot_hostpaths, Duration::from_secs(config.job_timeout_seconds))
             .await.with_context(|| format!("Upgrade of {} failed or is unconfirmed; inspect TrueNAS jobs", app.id))?;
         let deadline = Instant::now() + Duration::from_secs(config.health_timeout_seconds);
         loop {
@@ -280,7 +280,7 @@ async fn run_app_updater(args: Args) -> Result<()> {
                 bail!("{} did not return to RUNNING; inspect TrueNAS", app.id);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
-            let healthy = client.apps(rpc_timeout.min(remaining)).await?.iter()
+            let healthy = client.fetch_installed_apps(rpc_timeout.min(remaining)).await?.iter()
                 .any(|current| current.id == app.id && current.state == "RUNNING");
             if healthy {
                 break;
