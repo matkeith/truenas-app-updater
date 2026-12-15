@@ -2,6 +2,7 @@ name: Generate Cargo lockfile
 on:
   push:
     branches: [generate-cargo-lock]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
