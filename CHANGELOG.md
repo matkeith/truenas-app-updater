@@ -20,6 +20,7 @@ to use [Semantic Versioning](https://semver.org/) for releases.
   application-only log filtering and credential-safe API metadata.
 - Offline unit tests and a mock WebSocket server.
 - Linux and Windows build/test CI.
+- Committed Cargo.lock and enforced locked dependency resolution in CI.
 - Contribution, security, architecture, formatting, and agent guidance.
 
 ### Changed

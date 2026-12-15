@@ -19,10 +19,12 @@ See [version-specific API documentation](https://api.truenas.com/v27.0/).
 ## Build and test
 
 Install stable Rust on a development computer, then:
+The committed Cargo.lock pins the resolved dependency versions; use --locked
+for reproducible dependency resolution.
 
 ```sh
-cargo test
-cargo build --release
+cargo test --locked
+cargo build --release --locked
 ```
 
 Unit tests and a local mock WebSocket server require no TrueNAS access.

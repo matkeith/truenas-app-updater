@@ -19,9 +19,9 @@ jobs:
       - name: Install stable Rust
         run: rustup update stable
       - name: Test
-        run: cargo +stable test
+        run: cargo +stable test --locked
       - name: Build release
-        run: cargo +stable build --release
+        run: cargo +stable build --release --locked
 
   code-quality:
     runs-on: ubuntu-latest
@@ -35,4 +35,4 @@ jobs:
         run: cargo +stable fmt --check
       - name: Clippy
         if: ${{ !cancelled() }}
-        run: cargo +stable clippy --all-targets -- -D warnings
+        run: cargo +stable clippy --locked --all-targets -- -D warnings

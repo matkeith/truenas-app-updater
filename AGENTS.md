@@ -31,8 +31,8 @@ These instructions apply to the entire repository.
 
 - Prefer focused changes and meaningful commit messages.
 - Add or update relevant offline tests when changing behavior.
-- Run `cargo fmt`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-  `cargo test`, and `cargo build --release` when available.
+- Run `cargo fmt`, `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`,
+  `cargo test --locked`, and `cargo build --release --locked` when available.
 - Keep Linux and Windows compatibility in mind.
 - Report the actual validation results and clearly state checks that were not run.
 - Never claim live integration testing or successful CI without evidence.

@@ -102,9 +102,9 @@ Before submitting changes, run:
 ```sh
 cargo fmt
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
-cargo build --release
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo build --release --locked
 ```
 
 All GitHub Actions checks must pass before merging. Formatting and Clippy are
@@ -112,6 +112,9 @@ mandatory CI checks: a formatting violation or any Clippy warning fails the
 workflow. Resolve both before submitting or merging changes.
 
 ## 8. Dependencies
+
+Commit Cargo.lock with Cargo.toml. Use locked dependency resolution for builds
+and CI; update the lockfile deliberately with Cargo when changing dependencies.
 
 - Prefer actively maintained libraries.
 - Evaluate security and licensing implications.
