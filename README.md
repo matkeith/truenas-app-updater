@@ -63,8 +63,12 @@ Compare the Windows hash with SHA256SUMS.txt and restrict the configuration's NT
 permissions to your account. Edit the private configuration locally, then use
 --list-apps, --check-playback, and --debug --dry-run before any live upgrade.
 
-Linux builds use the GitHub-hosted Ubuntu runner's native glibc toolchain; older
-Linux distributions may require a local build. No ARM or macOS binaries are
+Linux builds use the GitHub-hosted Ubuntu runner's native glibc toolchain. Every
+Linux CI build must pass an offline runtime smoke test in a minimal Debian 13
+container (`debian:13-slim`) before binaries can be published. This verifies
+startup, shared-library compatibility, `--version`, and `--help`, but does not
+replace live TrueNAS integration testing. Older Linux distributions may still
+require a local build. No ARM or macOS binaries are
 currently produced. Rust is not required to run the downloaded executable.
 
 ## Build and test
