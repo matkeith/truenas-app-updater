@@ -127,7 +127,9 @@ debug_logging = true
 ```
 
 Existing configurations without the key default to false. For a single
-invocation, use `--debug`, for example `cargo run -- --debug --dry-run`.
+invocation, use `--debug`, for example `./truenas-app-updater --debug --dry-run`
+on Linux, `.\truenas-app-updater.exe --debug --dry-run` on Windows, or
+`cargo run --locked -- --debug --dry-run` when developing from source.
 Logs include UTC timestamps and severity and are written to stderr; the
 application list remains on stdout. Debug logs include RPC method names,
 request IDs, timings, session counts, app eligibility and health checks.
@@ -146,10 +148,28 @@ if retaining logs long-term. There is no built-in file writer or rotation.
 
 ## Read-only integration tests
 
+From the extracted executable directory on Linux:
+
 ```sh
-cargo run -- --list-apps
-cargo run -- --check-playback
-cargo run -- --dry-run
+./truenas-app-updater --list-apps
+./truenas-app-updater --check-playback
+./truenas-app-updater --dry-run
+```
+
+On Windows (PowerShell):
+
+```powershell
+.\truenas-app-updater.exe --list-apps
+.\truenas-app-updater.exe --check-playback
+.\truenas-app-updater.exe --dry-run
+```
+
+When developing from source with Cargo:
+
+```sh
+cargo run --locked -- --list-apps
+cargo run --locked -- --check-playback
+cargo run --locked -- --dry-run
 ```
 
 List apps tests TrueNAS authentication and app.query. Playback testing
@@ -160,9 +180,26 @@ Apps needing manual action and apps not in RUNNING state are skipped.
 
 ## Live upgrades (only after testing)
 
+From the extracted executable directory on Linux:
+
 ```sh
-cargo run -- --apply
+./truenas-app-updater --apply
 ```
+
+On Windows (PowerShell):
+
+```powershell
+.\truenas-app-updater.exe --apply
+```
+
+When developing from source with Cargo:
+
+```sh
+cargo run --locked -- --apply
+```
+
+These commands use config.toml in the current working directory by default.
+Use --config followed by the configuration path if it is stored elsewhere.
 
 Catalog upgrades use app.upgrade; custom apps and image-only updates use
 app.pull_images with redeploy enabled. TrueNAS 27 returns the final result
