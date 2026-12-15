@@ -26,7 +26,7 @@ flowchart TD
 | `src/truenas.rs` | Versioned endpoint validation, authentication, JSON-RPC request correlation, application queries, and upgrade requests |
 | `config.example.toml` | Public configuration template with placeholder credentials |
 | `config.toml` | Private runtime configuration; ignored by Git |
-| `.github/workflows/ci.yml` | Offline compilation and testing on Linux and Windows |
+| `.github/workflows/ci.yml` | Offline compilation, testing, linting, and validated binary packaging on Linux and Windows |
 
 ## Upgrade lifecycle
 
@@ -83,6 +83,12 @@ Pure parsing and decision tests use simulated data. A local mock WebSocket
 server exercises request/response handling. Public CI does not use real
 credentials or contact production systems. Live read-only tests and controlled
 upgrade tests must be performed separately.
+
+Successful main-branch runs stage native x86-64 release executables after
+unit tests and a version smoke test. The publishing job requires both platform
+jobs and code-quality checks to succeed. It packages each validated executable
+with documentation, placeholder configuration, license, and a SHA-256 checksum.
+CI artifacts expire after 30 days and are not formal GitHub Releases.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md)
 for implementation and safety requirements.

@@ -12,7 +12,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            platform: linux-x86_64
+            binary: truenas-app-updater
+          - os: windows-latest
+            platform: windows-x86_64
+            binary: truenas-app-updater.exe
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -22,6 +28,16 @@ jobs:
         run: cargo +stable test --locked
       - name: Build release
         run: cargo +stable build --release --locked
+      - name: Smoke test release executable
+        run: ./target/release/${{ matrix.binary }} --version
+      - name: Stage executable
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-${{ matrix.platform }}
+          path: target/release/${{ matrix.binary }}
+          if-no-files-found: error
+          retention-days: 1
 
   code-quality:
     runs-on: ubuntu-latest
@@ -36,3 +52,37 @@ jobs:
       - name: Clippy
         if: ${{ !cancelled() }}
         run: cargo +stable clippy --locked --all-targets -- -D warnings
+
+  publish-binaries:
+    # Only publish the final packages once both platforms and code quality pass.
+    needs: [test, code-quality]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            binary: truenas-app-updater
+          - platform: windows-x86_64
+            binary: truenas-app-updater.exe
+    steps:
+      - uses: actions/checkout@v4
+      - name: Retrieve validated executable
+        uses: actions/download-artifact@v4
+        with:
+          name: staging-${{ matrix.platform }}
+          path: package
+      - name: Package executable and documentation
+        shell: bash
+        run: |
+          cp README.md LICENSE config.example.toml package/
+          cd package
+          sha256sum "${{ matrix.binary }}" > SHA256SUMS.txt
+      - name: Publish downloadable executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: truenas-app-updater-${{ matrix.platform }}
+          path: package/
+          if-no-files-found: error
+          retention-days: 30

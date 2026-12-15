@@ -16,11 +16,56 @@ Future TrueNAS releases can be supported once their API contracts have been revi
 and tested. A server must expose the pinned version; no automatic fallback is attempted.
 See [version-specific API documentation](https://api.truenas.com/v27.0/).
 
+## Download a CI build
+
+Every successful main-branch CI run publishes development binaries for x86-64
+Linux and Windows after both platform builds/tests and the code-quality job pass.
+Open the [GitHub Actions page](https://github.com/matkeith/truenas-app-updater/actions/workflows/ci.yml),
+select a successful main-branch run, and scroll to **Artifacts**. Sign in to GitHub
+if required and download the package for your operating system:
+
+| Artifact | Executable |
+| --- | --- |
+| truenas-app-updater-linux-x86_64 | truenas-app-updater |
+| truenas-app-updater-windows-x86_64 | truenas-app-updater.exe |
+
+These are ZIP downloads containing the executable, README, MIT license, example
+configuration, and SHA256SUMS.txt (a checksum of the executable). They are retained
+for 30 days, subject to repository retention settings. Ignore short-lived
+staging-* artifacts, which are used internally by the workflow. CI builds are
+experimental snapshots, not versioned GitHub Releases.
+
+Extract the ZIP into a private directory. On Linux:
+
+```sh
+sha256sum -c SHA256SUMS.txt
+chmod +x truenas-app-updater
+(umask 077; cp -n config.example.toml config.toml)
+chmod 600 config.toml
+./truenas-app-updater --version
+```
+
+On Windows (PowerShell):
+
+```powershell
+Get-FileHash .\truenas-app-updater.exe -Algorithm SHA256
+Get-Content .\SHA256SUMS.txt
+Copy-Item .\config.example.toml .\config.toml -NoClobber
+.\truenas-app-updater.exe --version
+```
+
+Compare the Windows hash with SHA256SUMS.txt and restrict the configuration's NTFS
+permissions to your account. Edit the private configuration locally, then use
+--list-apps, --check-playback, and --debug --dry-run before any live upgrade.
+
+Linux builds use the GitHub-hosted Ubuntu runner's native glibc toolchain; older
+Linux distributions may require a local build. No ARM or macOS binaries are
+currently produced. Rust is not required to run the downloaded executable.
+
 ## Build and test
 
-Install stable Rust on a development computer, then:
-The committed Cargo.lock pins the resolved dependency versions; use --locked
-for reproducible dependency resolution.
+Install stable Rust on a development computer. The committed Cargo.lock pins
+resolved dependency versions; use --locked for reproducible dependency resolution:
 
 ```sh
 cargo test --locked

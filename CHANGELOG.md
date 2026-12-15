@@ -21,6 +21,8 @@ to use [Semantic Versioning](https://semver.org/) for releases.
 - Offline unit tests and a mock WebSocket server.
 - Linux and Windows build/test CI.
 - Committed Cargo.lock and enforced locked dependency resolution in CI.
+- Downloadable x86-64 Linux and Windows CI binaries, packaged with example
+  configuration, documentation, license, and SHA-256 checksums after validation.
 - Contribution, security, architecture, formatting, and agent guidance.
 
 ### Changed
