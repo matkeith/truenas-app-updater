@@ -52,7 +52,8 @@ pub struct TrueNasApiClient<Transport = MaybeTlsStream<TcpStream>> {
 const API_PATH: &str = "/api/v27.0.0";
 
 fn validate_api_endpoint_url(endpoint_url: &str) -> Result<()> {
-    let parsed_endpoint_url = reqwest::Url::parse(endpoint_url).map_err(|_| anyhow!("Invalid TrueNAS URL"))?;
+    let parsed_endpoint_url =
+        reqwest::Url::parse(endpoint_url).map_err(|_| anyhow!("Invalid TrueNAS URL"))?;
     if parsed_endpoint_url.scheme() != "wss"
         || parsed_endpoint_url.host_str().is_none()
         || !parsed_endpoint_url.username().is_empty()
@@ -69,7 +70,10 @@ fn validate_api_endpoint_url(endpoint_url: &str) -> Result<()> {
 }
 
 impl TrueNasApiClient {
-    pub async fn connect_and_authenticate(connection_config: &TrueNasConnectionConfig, request_timeout: Duration) -> Result<Self> {
+    pub async fn connect_and_authenticate(
+        connection_config: &TrueNasConnectionConfig,
+        request_timeout: Duration,
+    ) -> Result<Self> {
         validate_api_endpoint_url(&connection_config.url)?;
         if connection_config.username.trim().is_empty()
             || connection_config.api_key.trim().is_empty()
@@ -78,23 +82,35 @@ impl TrueNasApiClient {
             bail!("Configure the TrueNAS username and API key first");
         }
         // The rustls native roots feature validates the certificate and hostname.
-        let (websocket_connection, _) = timeout(request_timeout, connect_async(connection_config.url.as_str()))
-            .await
-            .map_err(|_| anyhow!("TrueNAS connection timed out"))?
-            .map_err(|_| anyhow!("TrueNAS WebSocket connection failed (check URL, network and TLS trust)"))?;
-        let mut truenas_client = Self { websocket_connection, next_request_id: 0 };
-        let authentication_result = truenas_client.send_rpc_request_and_wait_for_response(
-            "auth.login_ex",
-            json!([{
-                "mechanism": "API_KEY_PLAIN",
-                "username": connection_config.username,
-                "api_key": connection_config.api_key,
-                "login_options": {"user_info": false, "reconnect_token": false}
-            }]),
+        let (websocket_connection, _) = timeout(
             request_timeout,
-        ).await?;
+            connect_async(connection_config.url.as_str()),
+        )
+        .await
+        .map_err(|_| anyhow!("TrueNAS connection timed out"))?
+        .map_err(|_| {
+            anyhow!("TrueNAS WebSocket connection failed (check URL, network and TLS trust)")
+        })?;
+        let mut truenas_client = Self {
+            websocket_connection,
+            next_request_id: 0,
+        };
+        let authentication_result = truenas_client
+            .send_rpc_request_and_wait_for_response(
+                "auth.login_ex",
+                json!([{
+                    "mechanism": "API_KEY_PLAIN",
+                    "username": connection_config.username,
+                    "api_key": connection_config.api_key,
+                    "login_options": {"user_info": false, "reconnect_token": false}
+                }]),
+                request_timeout,
+            )
+            .await?;
         if authentication_result["response_type"].as_str() != Some("SUCCESS") {
-            bail!("TrueNAS authentication rejected; check account, API key and authentication policy");
+            bail!(
+                "TrueNAS authentication rejected; check account, API key and authentication policy"
+            );
         }
         Ok(truenas_client)
     }
@@ -104,13 +120,20 @@ impl<Transport> TrueNasApiClient<Transport>
 where
     Transport: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    pub async fn send_rpc_request_and_wait_for_response(&mut self, rpc_method: &str, rpc_parameters: Value, request_timeout: Duration) -> Result<Value> {
+    pub async fn send_rpc_request_and_wait_for_response(
+        &mut self,
+        rpc_method: &str,
+        rpc_parameters: Value,
+        request_timeout: Duration,
+    ) -> Result<Value> {
         self.next_request_id += 1;
         let request_id = self.next_request_id;
         let rpc_request = json!({"jsonrpc": "2.0", "id": request_id, "method": rpc_method, "params": rpc_parameters});
         // Never print requests or raw response errors: they may contain credentials.
         timeout(request_timeout, async {
-            self.websocket_connection.send(Message::Text(rpc_request.to_string().into())).await
+            self.websocket_connection
+                .send(Message::Text(rpc_request.to_string().into()))
+                .await
                 .map_err(|_| anyhow!("WebSocket send failed"))?;
             while let Some(websocket_frame) = self.websocket_connection.next().await {
                 match websocket_frame.map_err(|_| anyhow!("WebSocket receive failed"))? {
@@ -125,33 +148,58 @@ where
                             bail!("Invalid JSON-RPC version");
                         }
                         if let Some(rpc_error) = rpc_response.get("error") {
-                            bail!("TrueNAS {rpc_method} failed (RPC code {})",
-                                rpc_error["code"].as_i64().unwrap_or(-1));
+                            bail!(
+                                "TrueNAS {rpc_method} failed (RPC code {})",
+                                rpc_error["code"].as_i64().unwrap_or(-1)
+                            );
                         }
-                        return rpc_response.get("result").cloned().context("Missing RPC result");
+                        return rpc_response
+                            .get("result")
+                            .cloned()
+                            .context("Missing RPC result");
                     }
                     Message::Ping(_) => {
                         // Tungstenite queues the automatic Pong; flush it promptly.
-                        self.websocket_connection.flush().await.map_err(|_| anyhow!("WebSocket pong failed"))?;
+                        self.websocket_connection
+                            .flush()
+                            .await
+                            .map_err(|_| anyhow!("WebSocket pong failed"))?;
                     }
                     Message::Close(_) => bail!("TrueNAS closed the connection"),
                     _ => {}
                 }
             }
             bail!("TrueNAS connection ended before a response")
-        }).await.map_err(|_| anyhow!("TrueNAS {rpc_method} timed out; a submitted job may still be running"))?
+        })
+        .await
+        .map_err(|_| {
+            anyhow!("TrueNAS {rpc_method} timed out; a submitted job may still be running")
+        })?
     }
 
-    pub async fn fetch_installed_apps(&mut self, request_timeout: Duration) -> Result<Vec<TrueNasApplication>> {
-        let rpc_result = self.send_rpc_request_and_wait_for_response("app.query", json!([]), request_timeout).await?;
-        serde_json::from_value(rpc_result).map_err(|_| anyhow!("Unexpected app.query response schema"))
+    pub async fn fetch_installed_apps(
+        &mut self,
+        request_timeout: Duration,
+    ) -> Result<Vec<TrueNasApplication>> {
+        let rpc_result = self
+            .send_rpc_request_and_wait_for_response("app.query", json!([]), request_timeout)
+            .await?;
+        serde_json::from_value(rpc_result)
+            .map_err(|_| anyhow!("Unexpected app.query response schema"))
     }
 
-    pub async fn upgrade_app_and_wait_for_completion(&mut self, application: &TrueNasApplication, snapshot_hostpaths: bool, request_timeout: Duration) -> Result<()> {
+    pub async fn upgrade_app_and_wait_for_completion(
+        &mut self,
+        application: &TrueNasApplication,
+        snapshot_hostpaths: bool,
+        request_timeout: Duration,
+    ) -> Result<()> {
         let (rpc_method, rpc_parameters) = application.build_upgrade_request(snapshot_hostpaths);
         // TrueNAS 27 sends the final method result after a job completes,
         // not the legacy immediate integer job ID.
-        let rpc_result = self.send_rpc_request_and_wait_for_response(rpc_method, rpc_parameters, request_timeout).await?;
+        let rpc_result = self
+            .send_rpc_request_and_wait_for_response(rpc_method, rpc_parameters, request_timeout)
+            .await?;
         match rpc_method {
             "app.pull_images" if rpc_result.is_null() => Ok(()),
             "app.upgrade" if rpc_result["id"].as_str() == Some(application.id.as_str()) => Ok(()),
@@ -181,8 +229,12 @@ mod tests {
     #[test]
     fn selects_upgrade_method_and_checks_app_eligibility() {
         let mut application = TrueNasApplication {
-            id: "plex".into(), name: "plex".into(), state: "RUNNING".into(),
-            custom_app: true, upgrade_available: true, image_updates_available: true,
+            id: "plex".into(),
+            name: "plex".into(),
+            state: "RUNNING".into(),
+            custom_app: true,
+            upgrade_available: true,
+            image_updates_available: true,
             action_required: false,
         };
         assert_eq!(application.build_upgrade_request(true).0, "app.pull_images");
@@ -200,7 +252,13 @@ mod tests {
         let mock_server_task = tokio::spawn(async move {
             let (tcp_stream, _) = mock_listener.accept().await.unwrap();
             let mut websocket_connection = accept_async(tcp_stream).await.unwrap();
-            let request_text = websocket_connection.next().await.unwrap().unwrap().into_text().unwrap();
+            let request_text = websocket_connection
+                .next()
+                .await
+                .unwrap()
+                .unwrap()
+                .into_text()
+                .unwrap();
             let rpc_request: Value = serde_json::from_str(request_text.as_ref()).unwrap();
             assert_eq!(rpc_request["method"], "app.pull_images");
             for mock_response in [
@@ -208,13 +266,28 @@ mod tests {
                 json!({"jsonrpc":"2.0","id":999,"result":false}),
                 json!({"jsonrpc":"2.0","id":rpc_request["id"],"result":null}),
             ] {
-                websocket_connection.send(Message::Text(mock_response.to_string().into())).await.unwrap();
+                websocket_connection
+                    .send(Message::Text(mock_response.to_string().into()))
+                    .await
+                    .unwrap();
             }
         });
         // Local mock only; production connect_and_authenticate() enforces WSS.
-        let (websocket_connection, _) = connect_async(format!("ws://{mock_server_address}")).await.unwrap();
-        let mut truenas_client = TrueNasApiClient {websocket_connection, next_request_id:0};
-        let rpc_result = truenas_client.send_rpc_request_and_wait_for_response("app.pull_images", json!(["plex",{"redeploy":true}]), Duration::from_secs(5)).await.unwrap();
+        let (websocket_connection, _) = connect_async(format!("ws://{mock_server_address}"))
+            .await
+            .unwrap();
+        let mut truenas_client = TrueNasApiClient {
+            websocket_connection,
+            next_request_id: 0,
+        };
+        let rpc_result = truenas_client
+            .send_rpc_request_and_wait_for_response(
+                "app.pull_images",
+                json!(["plex",{"redeploy":true}]),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
         assert!(rpc_result.is_null());
         mock_server_task.await.unwrap();
     }
