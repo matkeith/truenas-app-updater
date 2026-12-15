@@ -107,9 +107,9 @@ cargo test
 cargo build --release
 ```
 
-All required GitHub Actions checks must pass before merging. Formatting and
-Clippy checks are initially advisory while the existing codebase is brought
-into compliance; resolve new violations and work toward making both required.
+All GitHub Actions checks must pass before merging. Formatting and Clippy are
+mandatory CI checks: a formatting violation or any Clippy warning fails the
+workflow. Resolve both before submitting or merging changes.
 
 ## 8. Dependencies
 
