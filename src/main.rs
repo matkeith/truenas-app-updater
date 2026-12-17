@@ -603,3 +603,230 @@ mod tests {
             .is_err());
     }
 }
+
+#[cfg(test)]
+mod playback_protection_tests {
+    use super::*;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+        task::JoinHandle,
+        time::timeout,
+    };
+
+    #[derive(Clone, Copy, Debug)]
+    enum MockPlayback {
+        Idle,
+        Playing,
+        Paused,
+        Disconnect,
+        Unauthorized,
+        InvalidJson,
+        InvalidSchema,
+    }
+
+    struct MockMediaServer {
+        url: String,
+        request_received: Arc<AtomicBool>,
+        task: JoinHandle<()>,
+    }
+
+    impl MockMediaServer {
+        async fn start(server_type: MediaServerType, playback: MockPlayback) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let request_received = Arc::new(AtomicBool::new(false));
+            let received = Arc::clone(&request_received);
+            let task = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                received.store(true, Ordering::SeqCst);
+                let mut request = Vec::new();
+                let mut buffer = [0; 1024];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let bytes_read = stream.read(&mut buffer).await.unwrap();
+                    assert!(bytes_read > 0);
+                    request.extend_from_slice(&buffer[..bytes_read]);
+                    assert!(request.len() <= 16 * 1024);
+                }
+                let request = std::str::from_utf8(&request).unwrap();
+                let (expected_path, expected_authentication) = match server_type {
+                    MediaServerType::Plex => (
+                        "GET /media/status/sessions HTTP/1.1",
+                        "x-plex-token: testtoken",
+                    ),
+                    MediaServerType::Jellyfin => (
+                        "GET /media/Sessions HTTP/1.1",
+                        "authorization: MediaBrowser Token=\"testtoken\"",
+                    ),
+                };
+                assert_eq!(request.lines().next(), Some(expected_path));
+                assert!(request
+                    .lines()
+                    .any(|line| line.eq_ignore_ascii_case(expected_authentication)));
+
+                if matches!(playback, MockPlayback::Disconnect) {
+                    return;
+                }
+                let status = if matches!(playback, MockPlayback::Unauthorized) {
+                    "401 Unauthorized"
+                } else {
+                    "200 OK"
+                };
+                let body = match (server_type, playback) {
+                    (_, MockPlayback::InvalidJson) => "not JSON",
+                    (_, MockPlayback::InvalidSchema) => "{}",
+                    (MediaServerType::Plex, MockPlayback::Playing) => {
+                        r#"{"MediaContainer":{"size":1,"Metadata":[{"Player":{"state":"playing"}}]}}"#
+                    }
+                    (MediaServerType::Plex, MockPlayback::Paused) => {
+                        r#"{"MediaContainer":{"size":1,"Metadata":[{"Player":{"state":"paused"}}]}}"#
+                    }
+                    (MediaServerType::Plex, _) => r#"{"MediaContainer":{"size":0}}"#,
+                    (MediaServerType::Jellyfin, MockPlayback::Playing) => {
+                        r#"[{"Id":"session","NowPlayingItem":{"Id":"film"},"PlayState":{"IsPaused":false}}]"#
+                    }
+                    (MediaServerType::Jellyfin, MockPlayback::Paused) => {
+                        r#"[{"Id":"session","NowPlayingItem":{"Id":"film"},"PlayState":{"IsPaused":true}}]"#
+                    }
+                    (MediaServerType::Jellyfin, _) => "[]",
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            });
+            Self {
+                url: format!("http://{address}/media/"),
+                request_received,
+                task,
+            }
+        }
+
+        async fn assert_requested(self, expected: bool) {
+            if expected {
+                timeout(Duration::from_secs(5), self.task)
+                    .await
+                    .expect("Expected a request to the mock media server")
+                    .expect("Mock media server failed");
+            } else {
+                assert!(!self.request_received.load(Ordering::SeqCst));
+                self.task.abort();
+            }
+        }
+    }
+
+    async fn assert_playback_decision(
+        app_id: &str,
+        plex_playback: MockPlayback,
+        jellyfin_playback: MockPlayback,
+        expected_safe: bool,
+        expected_requests: (bool, bool),
+    ) {
+        let plex_server = MockMediaServer::start(MediaServerType::Plex, plex_playback).await;
+        let jellyfin_server =
+            MockMediaServer::start(MediaServerType::Jellyfin, jellyfin_playback).await;
+        let mut config: UpdaterConfig =
+            toml::from_str(include_str!("../config.example.toml")).unwrap();
+        config.plex.app = "plex-custom".into();
+        config.plex.url = plex_server.url.clone();
+        config.plex.token = "testtoken".into();
+        config.jellyfin.app = "jellyfin-custom".into();
+        config.jellyfin.url = jellyfin_server.url.clone();
+        config.jellyfin.token = "testtoken".into();
+        config.shared_playback_dependencies = vec!["shared-proxy".into()];
+        let application = truenas::TrueNasApplication {
+            id: app_id.into(),
+            name: app_id.into(),
+            state: "RUNNING".into(),
+            custom_app: true,
+            upgrade_available: true,
+            image_updates_available: true,
+            action_required: false,
+        };
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let is_safe = is_app_upgrade_safe_for_playback(&config, &client, &application).await;
+        assert_eq!(
+            is_safe, expected_safe,
+            "{app_id}: Plex {plex_playback:?}, Jellyfin {jellyfin_playback:?}"
+        );
+        plex_server.assert_requested(expected_requests.0).await;
+        jellyfin_server.assert_requested(expected_requests.1).await;
+    }
+
+    #[tokio::test]
+    async fn shared_dependency_requires_both_servers_to_be_verified_idle() {
+        use MockPlayback::*;
+        for (plex, jellyfin, safe, requests) in [
+            (Idle, Idle, true, (true, true)),
+            (Playing, Idle, false, (true, false)),
+            (Paused, Idle, false, (true, false)),
+            (Idle, Playing, false, (true, true)),
+            (Idle, Paused, false, (true, true)),
+            (Playing, Playing, false, (true, false)),
+            (Disconnect, Idle, false, (true, false)),
+            (Idle, Disconnect, false, (true, true)),
+            (Unauthorized, Idle, false, (true, false)),
+            (Idle, Unauthorized, false, (true, true)),
+            (InvalidJson, Idle, false, (true, false)),
+            (Idle, InvalidJson, false, (true, true)),
+            (InvalidSchema, Idle, false, (true, false)),
+            (Idle, InvalidSchema, false, (true, true)),
+        ] {
+            assert_playback_decision("shared-proxy", plex, jellyfin, safe, requests).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn plex_upgrade_depends_only_on_plex_playback() {
+        use MockPlayback::*;
+        for app_id in ["plex-custom", "plex"] {
+            assert_playback_decision(app_id, Idle, Playing, true, (true, false)).await;
+            for playback in [
+                Playing,
+                Paused,
+                Disconnect,
+                Unauthorized,
+                InvalidJson,
+                InvalidSchema,
+            ] {
+                assert_playback_decision(app_id, playback, Idle, false, (true, false)).await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn jellyfin_upgrade_depends_only_on_jellyfin_playback() {
+        use MockPlayback::*;
+        for app_id in ["jellyfin-custom", "jellyfin"] {
+            assert_playback_decision(app_id, Playing, Idle, true, (false, true)).await;
+            for playback in [
+                Playing,
+                Paused,
+                Disconnect,
+                Unauthorized,
+                InvalidJson,
+                InvalidSchema,
+            ] {
+                assert_playback_decision(app_id, Idle, playback, false, (false, true)).await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn unrelated_application_does_not_require_media_server_access() {
+        use MockPlayback::*;
+        for (plex, jellyfin) in [(Playing, Playing), (Disconnect, Disconnect)] {
+            assert_playback_decision("unrelated-app", plex, jellyfin, true, (false, false)).await;
+        }
+    }
+}
