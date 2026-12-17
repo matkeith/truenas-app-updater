@@ -488,6 +488,25 @@ mod workflow_tests {
         health_timeout_seconds: u64,
         allow_catalog_upgrades: bool,
     ) -> Result<()> {
+        run_configured_workflow(
+            initial_apps,
+            allowlist,
+            apply,
+            steps,
+            health_timeout_seconds,
+            |config| config.allow_catalog_upgrades = allow_catalog_upgrades,
+        )
+        .await
+    }
+
+    async fn run_configured_workflow(
+        initial_apps: Value,
+        allowlist: &[&str],
+        apply: bool,
+        steps: Vec<RpcStep>,
+        health_timeout_seconds: u64,
+        configure: impl FnOnce(&mut UpdaterConfig),
+    ) -> Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let mock_server = tokio::spawn(async move {
@@ -550,7 +569,7 @@ mod workflow_tests {
         config.job_timeout_seconds = 8;
         config.health_timeout_seconds = health_timeout_seconds;
         config.snapshot_hostpaths = true;
-        config.allow_catalog_upgrades = allow_catalog_upgrades;
+        configure(&mut config);
         let http_client = reqwest::Client::builder().no_proxy().build().unwrap();
         let installed_apps = client
             .fetch_installed_apps(Duration::from_secs(3))
@@ -568,6 +587,118 @@ mod workflow_tests {
             .expect("Mock TrueNAS server did not finish")
             .expect("Mock TrueNAS server received unexpected RPCs");
         result
+    }
+
+    async fn run_playback_workflow(
+        ids: &[&str],
+        allowlist: &[&str],
+        apply: bool,
+        steps: Vec<RpcStep>,
+        responses: Vec<(&'static str, &'static str)>,
+    ) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let playback = tokio::spawn(async move {
+            for (path, body) in responses {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                assert_eq!(line, format!("GET /{path} HTTP/1.1\r\n"));
+                loop {
+                    line.clear();
+                    assert!(reader.read_line(&mut line).await.unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                reader
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+        let apps = Value::Array(ids.iter().map(|id| application(id)).collect());
+        run_configured_workflow(apps, allowlist, apply, steps, 3, |config| {
+            config.shared_playback_dependencies = vec!["nginx".into()];
+            config.plex.url = format!("http://{address}/");
+            config.jellyfin.url = config.plex.url.clone();
+        })
+        .await
+        .unwrap();
+        timeout(Duration::from_secs(3), playback)
+            .await
+            .expect("Missing playback check")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn busy_plex_defers_plex_and_proxy_but_allows_jellyfin_and_unrelated_app() {
+        let ids = ["nginx", "plex", "jellyfin", "sonarr"];
+        let apps = Value::Array(ids.iter().map(|id| application(id)).collect());
+        let playing =
+            r#"{"MediaContainer":{"size":1,"Metadata":[{"Player":{"state":"playing"}}]}}"#;
+        let mut steps = vec![RpcStep::query(apps.clone())];
+        for id in ["jellyfin", "sonarr"] {
+            steps.push(RpcStep::query(apps.clone()));
+            steps.push(RpcStep::pull_images(id, Some(json!({"result": 2569}))));
+            steps.push(RpcStep::job("app.pull_images", "SUCCESS", Value::Null));
+            steps.push(RpcStep::query(apps.clone()));
+        }
+        steps.push(RpcStep::query(apps));
+        run_playback_workflow(
+            &ids,
+            &ids,
+            true,
+            steps,
+            vec![
+                ("status/sessions", playing),
+                ("Sessions", "[]"),
+                ("status/sessions", playing),
+            ],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn proxy_checks_playback_again_after_jellyfin_becomes_busy() {
+        let ids = ["nginx", "jellyfin"];
+        let apps = json!([application("nginx"), application("jellyfin")]);
+        let paused = r#"[{"Id":"a","NowPlayingItem":{"Id":"film"},"PlayState":{"IsPaused":true}}]"#;
+        for apply in [false, true] {
+            let mut steps = vec![RpcStep::query(apps.clone())];
+            if apply {
+                let result = Some(json!({"result": 2569}));
+                steps.push(RpcStep::pull_images("jellyfin", result));
+                steps.push(RpcStep::job("app.pull_images", "SUCCESS", Value::Null));
+                steps.push(RpcStep::query(apps.clone()));
+            }
+            steps.push(RpcStep::query(apps.clone()));
+            run_playback_workflow(
+                &ids,
+                &ids,
+                apply,
+                steps,
+                vec![
+                    ("Sessions", "[]"),
+                    ("status/sessions", r#"{"MediaContainer":{"size":0}}"#),
+                    ("Sessions", paused),
+                ],
+            )
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn shared_dependency_membership_does_not_grant_upgrade_permission() {
+        run_playback_workflow(&["nginx"], &["sonarr"], true, vec![], vec![]).await;
     }
 
     #[tokio::test]
