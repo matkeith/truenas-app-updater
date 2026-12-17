@@ -485,6 +485,7 @@ where
             .upgrade_app_and_wait_for_completion(
                 &application,
                 updater_config.snapshot_hostpaths,
+                rpc_timeout,
                 Duration::from_secs(updater_config.job_timeout_seconds),
             )
             .await
