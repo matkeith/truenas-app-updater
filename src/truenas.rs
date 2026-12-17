@@ -303,8 +303,7 @@ where
                 _ => bail!("TrueNAS job {job_id} returned an unknown state"),
             }
             tokio::time::sleep(
-                Duration::from_secs(2)
-                    .min(job_deadline.saturating_duration_since(Instant::now())),
+                Duration::from_secs(2).min(job_deadline.saturating_duration_since(Instant::now())),
             )
             .await;
         }
