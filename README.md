@@ -7,6 +7,28 @@ or Docker socket required. Intended for TrueNAS-managed apps, including custom Y
 **Development status:** experimental; do not schedule live upgrades until
 compilation, offline tests, and read-only integration tests have passed.
 
+## Known limitation with TrueNAS catalog upgrades
+
+> [!WARNING]
+> TrueNAS 27.0.0 can stop a catalog app such as Immich before downloading
+> the images for the new version. If the download fails, TrueNAS may show
+> the new version while the app remains stopped.
+
+**For unattended runs**, keep catalog apps out of the updater's `allowlist`.
+Include only the custom apps you want to update automatically. On builds that
+support `allow_catalog_upgrades`, leave it at its default of `false`. Those
+builds skip catalog apps even when allowlisted, including image-only updates.
+
+The updater cannot guarantee that TrueNAS has downloaded all images for the
+target version before shutdown. Pulling images for the installed version
+can miss new tags or services introduced by the upgrade.
+
+**For a manual upgrade**, verify your backups and use the TrueNAS UI during
+a maintenance window. Check the upgrade job in **Jobs**, confirm the app is
+running, and open it to verify that it works. If the job fails, inspect the
+error and resolve any registry or download issue before retrying. The updater
+does not automatically roll back a failed upgrade.
+
 ## API compatibility
 
 The updater explicitly targets stable TrueNAS API v27.0.0 (released December 8, 2026).
