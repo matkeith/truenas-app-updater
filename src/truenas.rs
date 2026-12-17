@@ -628,6 +628,8 @@ mod workflow_tests {
         let apps = Value::Array(ids.iter().map(|id| application(id)).collect());
         run_configured_workflow(apps, allowlist, apply, steps, 3, |config| {
             config.shared_playback_dependencies = vec!["nginx".into()];
+            config.plex.token = "testtoken".into();
+            config.jellyfin.token = "testtoken".into();
             config.plex.url = format!("http://{address}/");
             config.jellyfin.url = config.plex.url.clone();
         })
