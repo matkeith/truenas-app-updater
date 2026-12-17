@@ -295,6 +295,22 @@ async fn is_app_upgrade_safe_for_playback(
     true
 }
 
+fn uses_plaintext_network_http(address: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(address) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if url.scheme() != "http" || host.eq_ignore_ascii_case("localhost") {
+        return false;
+    }
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    !host
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|address| address.is_loopback())
+}
+
 fn initialize_logging(debug_logging: bool) -> Result<()> {
     let log_level = if debug_logging {
         LevelFilter::Debug
@@ -323,6 +339,16 @@ async fn run_app_updater(cli_arguments: CliArguments) -> Result<()> {
         "Starting TrueNAS App Updater v{}",
         env!("CARGO_PKG_VERSION")
     );
+    for (service, config) in [
+        ("Plex", &updater_config.plex),
+        ("Jellyfin", &updater_config.jellyfin),
+    ] {
+        if uses_plaintext_network_http(&config.url) {
+            warn!(
+                "{service} uses unencrypted HTTP. Anyone who can intercept playback checks can read the token. Use HTTPS or a local tunnel."
+            );
+        }
+    }
     debug!(
         "Configuration validated: allowlisted_apps={} shared_dependencies={} allow_catalog_upgrades={} http_timeout_s={} rpc_timeout_s={} job_timeout_s={} health_timeout_s={}",
         updater_config.allowlist.len(),
@@ -579,6 +605,27 @@ async fn main() -> ExitCode {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn plaintext_warning_applies_only_to_nonlocal_http() {
+        for url in [
+            "http://192.168.1.21:32400",
+            "http://[fd00::1]:8096",
+            "http://media.local",
+            "http://localhost.example.org",
+        ] {
+            assert!(uses_plaintext_network_http(url));
+        }
+        for url in [
+            "https://media.local",
+            "http://localhost:8096",
+            "http://127.0.0.1:32400",
+            "http://127.0.0.2",
+            "http://[::1]:8096",
+        ] {
+            assert!(!uses_plaintext_network_http(url));
+        }
+    }
 
     #[test]
     fn debug_logging_is_optional_and_disabled_by_default() {
