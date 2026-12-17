@@ -606,13 +606,17 @@ mod tests {
         let previous_config: UpdaterConfig = toml::from_str(&previous_config).unwrap();
         assert!(!previous_config.allow_catalog_upgrades);
 
-        let opted_in_config =
-            example_config.replace("allow_catalog_upgrades = false", "allow_catalog_upgrades = true");
+        let opted_in_config = example_config.replace(
+            "allow_catalog_upgrades = false",
+            "allow_catalog_upgrades = true",
+        );
         let opted_in_config: UpdaterConfig = toml::from_str(&opted_in_config).unwrap();
         assert!(opted_in_config.allow_catalog_upgrades);
 
-        let invalid_config =
-            example_config.replace("allow_catalog_upgrades = false", "allow_catalog_upgrades = 1");
+        let invalid_config = example_config.replace(
+            "allow_catalog_upgrades = false",
+            "allow_catalog_upgrades = 1",
+        );
         assert!(toml::from_str::<UpdaterConfig>(&invalid_config).is_err());
     }
 
