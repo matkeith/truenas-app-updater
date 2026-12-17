@@ -16,7 +16,7 @@ Keep TrueNAS responsible for executing upgrades. The Rust client decides **wheth
 1. Default to dry run. Require `--apply` for submission. Limit unattended operation to explicitly allowlisted, running apps with an available update and no required manual action.
 2. Skip catalog apps, including image-only updates, even when allowlisted, unless `allow_catalog_upgrades` is explicitly enabled. Keep Immich on manual maintenance.
 3. Process ordinary candidates before configured `shared_playback_dependencies` in both modes. Preserve TrueNAS order within each group. Dependency membership never grants permission to upgrade.
-4. Immediately before each submission, require affirmative idle results from both Plex and Jellyfin. Playing, paused or unverifiable playback means defer. Check again before Nginx, even if earlier checks passed.
+4. Check playback immediately before submitting an upgrade that could interrupt a stream. Plex requires Plex to be idle, and Jellyfin requires Jellyfin to be idle. Every configured shared dependency, such as Nginx, requires a fresh confirmation that both servers are idle. Defer if any required check finds playing or paused sessions or cannot verify playback. Unrelated apps need no playback check.
 5. Stop on a failed or uncertain upgrade. A timeout may leave a job running. Inspect TrueNAS Jobs before retrying.
 
 ## Alternatives considered
@@ -29,12 +29,13 @@ Keep TrueNAS responsible for executing upgrades. The Rust client decides **wheth
 
 ## Consequences
 
-We accept delayed updates when a media service is unreachable. A session can still start between the final check and submission. There is no automatic rollback. Pinning the API requires deliberate compatibility testing when TrueNAS changes versions.
+An unreachable media server delays its own upgrade and shared dependencies. Independent apps can still receive updates without waiting for a quiet period across the entire server. A session can still start between the final check and submission. There is no automatic rollback. Pinning the API requires deliberate compatibility testing when TrueNAS changes versions.
 
 Direct local playback endpoints remain an option to investigate. They could remove the proxy from the check path while viewers could still depend on it. Revisit ordering only after evaluating both paths.
 
 ## Regression examples
 
+- With Plex playing and Jellyfin idle, defer Plex and shared dependencies. Allow eligible Jellyfin and unrelated app upgrades to proceed.
 - With eligible Nginx returned first and an ordinary eligible app second, plan the ordinary app first. If Jellyfin pauses before the final check, defer Nginx.
 - With only Nginx in the dependency list and no allowlist entry for it, never submit it.
 - With Immich allowlisted and the catalog setting omitted, skip Immich.
