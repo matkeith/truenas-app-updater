@@ -321,3 +321,338 @@ mod tests {
         mock_server_task.await.unwrap();
     }
 }
+
+#[cfg(test)]
+mod workflow_tests {
+    use super::*;
+    use crate::{acquire_execution_lock, run_upgrade_workflow, CliArguments, UpdaterConfig};
+    use clap::Parser;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::accept_async;
+
+    struct RpcStep {
+        method: &'static str,
+        parameters: Value,
+        response: Option<Value>,
+    }
+
+    impl RpcStep {
+        fn query(applications: Value) -> Self {
+            Self {
+                method: "app.query",
+                parameters: json!([]),
+                response: Some(json!({"result": applications})),
+            }
+        }
+
+        fn pull_images(app_id: &str, response: Option<Value>) -> Self {
+            Self {
+                method: "app.pull_images",
+                parameters: json!([app_id, {"redeploy": true}]),
+                response,
+            }
+        }
+
+        fn catalog_upgrade(app_id: &str) -> Self {
+            Self {
+                method: "app.upgrade",
+                parameters: json!([app_id, {"app_version": "latest", "snapshot_hostpaths": true}]),
+                response: Some(json!({"result": {"id": app_id}})),
+            }
+        }
+    }
+
+    fn application(app_id: &str) -> Value {
+        json!({
+            "id": app_id,
+            "name": app_id,
+            "state": "RUNNING",
+            "custom_app": true,
+            "upgrade_available": true,
+            "image_updates_available": true,
+            "action_required": false
+        })
+    }
+
+    async fn run_mock_workflow(
+        initial_apps: Value,
+        allowlist: &[&str],
+        apply: bool,
+        steps: Vec<RpcStep>,
+        health_timeout_seconds: u64,
+    ) -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mock_server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut websocket = accept_async(stream).await.unwrap();
+            for step in std::iter::once(RpcStep::query(initial_apps)).chain(steps) {
+                let request = websocket
+                    .next()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .into_text()
+                    .unwrap();
+                let request: Value = serde_json::from_str(request.as_ref()).unwrap();
+                assert_eq!(request["method"], step.method, "Unexpected RPC method");
+                assert_eq!(
+                    request["params"], step.parameters,
+                    "Unexpected RPC parameters"
+                );
+                assert_eq!(request["jsonrpc"], "2.0");
+                if let Some(mut response) = step.response {
+                    response["jsonrpc"] = json!("2.0");
+                    response["id"] = request["id"].clone();
+                    websocket
+                        .send(Message::Text(response.to_string().into()))
+                        .await
+                        .unwrap();
+                }
+            }
+            // A dry run or aborted upgrade must not issue any additional RPCs.
+            if let Some(Ok(frame)) = websocket.next().await {
+                assert!(frame.is_close(), "Unexpected extra RPC: {frame:?}");
+            }
+        });
+        // Only the test transport uses ws://. Production authentication still requires WSS.
+        let (websocket_connection, _) = connect_async(format!("ws://{address}")).await.unwrap();
+        let mut client = TrueNasApiClient {
+            websocket_connection,
+            next_request_id: 0,
+        };
+        let mut config: UpdaterConfig =
+            toml::from_str(include_str!("../config.example.toml")).unwrap();
+        config.allowlist = allowlist.iter().map(|app| (*app).to_owned()).collect();
+        config.rpc_timeout_seconds = 3;
+        config.job_timeout_seconds = 1;
+        config.health_timeout_seconds = health_timeout_seconds;
+        config.snapshot_hostpaths = true;
+        let http_client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let installed_apps = client
+            .fetch_installed_apps(Duration::from_secs(3))
+            .await
+            .unwrap();
+        let result = timeout(
+            Duration::from_secs(15),
+            run_upgrade_workflow(&config, &http_client, &mut client, installed_apps, apply),
+        )
+        .await
+        .expect("Upgrade workflow exceeded test deadline");
+        drop(client);
+        timeout(Duration::from_secs(5), mock_server)
+            .await
+            .expect("Mock TrueNAS server did not finish")
+            .expect("Mock TrueNAS server received unexpected RPCs");
+        result
+    }
+
+    #[tokio::test]
+    async fn allowlist_excludes_otherwise_eligible_applications_in_live_mode() {
+        let allowed = application("allowed-app");
+        let excluded = application("allowed-app-extra");
+        let apps = json!([excluded, allowed]);
+        run_mock_workflow(
+            apps.clone(),
+            &["allowed-app"],
+            true,
+            vec![
+                RpcStep::query(apps.clone()),
+                RpcStep::pull_images("allowed-app", Some(json!({"result": null}))),
+                RpcStep::query(apps),
+            ],
+            3,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn default_and_explicit_dry_run_never_submit_upgrade_rpc_requests() {
+        let custom = application("custom-app");
+        let mut catalog = application("catalog-app");
+        catalog["custom_app"] = json!(false);
+        let apps = json!([custom, catalog]);
+        for args in [vec!["updater"], vec!["updater", "--dry-run"]] {
+            let cli = CliArguments::try_parse_from(args).unwrap();
+            assert!(!cli.apply);
+            run_mock_workflow(
+                apps.clone(),
+                &["custom-app", "catalog-app"],
+                cli.apply,
+                vec![RpcStep::query(apps.clone()), RpcStep::query(apps.clone())],
+                3,
+            )
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn skips_apps_that_become_ineligible_or_disappear_before_upgrade() {
+        let original = application("changed-app");
+        let mut stopped = original.clone();
+        stopped["state"] = json!("STOPPED");
+        let mut action_required = original.clone();
+        action_required["action_required"] = json!(true);
+        let mut no_updates = original.clone();
+        no_updates["upgrade_available"] = json!(false);
+        no_updates["image_updates_available"] = json!(false);
+        for refreshed_apps in [
+            json!([]),
+            json!([stopped]),
+            json!([action_required]),
+            json!([no_updates]),
+        ] {
+            run_mock_workflow(
+                json!([original.clone()]),
+                &["changed-app"],
+                true,
+                vec![RpcStep::query(refreshed_apps)],
+                3,
+            )
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn initially_ineligible_applications_never_trigger_upgrade_requests() {
+        let mut stopped = application("stopped-app");
+        stopped["state"] = json!("STOPPED");
+        let mut action_required = application("manual-app");
+        action_required["action_required"] = json!(true);
+        let mut no_updates = application("current-app");
+        no_updates["upgrade_available"] = json!(false);
+        no_updates["image_updates_available"] = json!(false);
+        run_mock_workflow(
+            json!([stopped, action_required, no_updates]),
+            &["stopped-app", "manual-app", "current-app"],
+            true,
+            vec![],
+            3,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_or_unconfirmed_upgrade_aborts_before_next_application() {
+        let apps = json!([application("first-app"), application("second-app")]);
+        for response in [
+            Some(json!({"error": {"code": -32000, "message": "mock failure"}})),
+            Some(json!({"result": 123})),
+            None,
+        ] {
+            let error = run_mock_workflow(
+                apps.clone(),
+                &["first-app", "second-app"],
+                true,
+                vec![
+                    RpcStep::query(apps.clone()),
+                    RpcStep::pull_images("first-app", response),
+                ],
+                3,
+            )
+            .await
+            .unwrap_err();
+            assert!(error.to_string().contains("Upgrade of first-app failed"));
+        }
+    }
+
+    #[tokio::test]
+    async fn waits_for_running_state_before_upgrading_next_application() {
+        let first = application("first-app");
+        let mut second = application("catalog-app");
+        second["custom_app"] = json!(false);
+        let apps = json!([first, second]);
+        let mut restarting = apps.clone();
+        restarting[0]["state"] = json!("DEPLOYING");
+        run_mock_workflow(
+            apps.clone(),
+            &["first-app", "catalog-app"],
+            true,
+            vec![
+                RpcStep::query(apps.clone()),
+                RpcStep::pull_images("first-app", Some(json!({"result": null}))),
+                RpcStep::query(restarting),
+                RpcStep::query(apps.clone()),
+                RpcStep::query(apps.clone()),
+                RpcStep::catalog_upgrade("catalog-app"),
+                RpcStep::query(apps),
+            ],
+            8,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn health_check_timeout_aborts_before_next_application() {
+        let apps = json!([application("first-app"), application("second-app")]);
+        let mut restarting = apps.clone();
+        restarting[0]["state"] = json!("DEPLOYING");
+        let error = run_mock_workflow(
+            apps.clone(),
+            &["first-app", "second-app"],
+            true,
+            vec![
+                RpcStep::query(apps),
+                RpcStep::pull_images("first-app", Some(json!({"result": null}))),
+                RpcStep::query(restarting),
+            ],
+            1,
+        )
+        .await
+        .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("first-app did not return to RUNNING"));
+    }
+
+    #[tokio::test]
+    async fn health_check_rpc_failure_aborts_before_next_application() {
+        let apps = json!([application("first-app"), application("second-app")]);
+        let error = run_mock_workflow(
+            apps.clone(),
+            &["first-app", "second-app"],
+            true,
+            vec![
+                RpcStep::query(apps),
+                RpcStep::pull_images("first-app", Some(json!({"result": null}))),
+                RpcStep {
+                    method: "app.query",
+                    parameters: json!([]),
+                    response: Some(json!({"error": {"code": -32000, "message": "mock failure"}})),
+                },
+            ],
+            3,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("TrueNAS app.query failed"));
+    }
+
+    #[test]
+    fn execution_lock_rejects_overlapping_acquisitions_and_can_be_reacquired() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "truenas-app-updater-lock-test-{}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let config_path = directory.join("config.toml");
+        let first_lock = acquire_execution_lock(&config_path).unwrap();
+        let error = acquire_execution_lock(&config_path).unwrap_err();
+        assert!(error.to_string().contains("Another local updater"));
+        drop(first_lock);
+        let next_lock = acquire_execution_lock(&config_path).unwrap();
+        drop(next_lock);
+        fs::remove_dir_all(directory).unwrap();
+    }
+}
