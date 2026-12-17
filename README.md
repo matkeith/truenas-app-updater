@@ -23,6 +23,13 @@ The updater cannot guarantee that TrueNAS has downloaded all images for the
 target version before shutdown. Pulling images for the installed version
 can miss new tags or services introduced by the upgrade.
 
+In the TrueNAS community feature request
+[Low Bandwidth App Download Timeout](https://forums.truenas.com/t/low-bandwidth-app-download-timeout/62315/2),
+the author suggests pulling the new images before starting the update to
+reduce downtime. This is a community proposal. The updater skips catalog
+apps by default on builds with `allow_catalog_upgrades` instead of relying
+on TrueNAS to preload images.
+
 **For a manual upgrade**, verify your backups and use the TrueNAS UI during
 a maintenance window. Check the upgrade job in **Jobs**, confirm the app is
 running, and open it to verify that it works. If the job fails, inspect the
