@@ -449,7 +449,6 @@ mod workflow_tests {
                 }]})),
             }
         }
-
     }
 
     fn application(app_id: &str) -> Value {
@@ -496,6 +495,10 @@ mod workflow_tests {
                     upgrade_request_id = request["id"].clone();
                 }
                 if let Some(mut response) = step.response {
+                    if response["disconnect"] == json!(true) {
+                        websocket.close(None).await.unwrap();
+                        return;
+                    }
                     if step.method == "core.get_jobs" {
                         if let Some(job) = response["result"].get_mut(0) {
                             if job["message_ids"] == json!([]) {
@@ -770,6 +773,15 @@ mod workflow_tests {
         let mut rpc_failure = RpcStep::job("app.pull_images", "RUNNING", Value::Null);
         rpc_failure.response = Some(json!({"error": {"code": -32000}}));
         bad_steps.push(rpc_failure);
+        let mut inconsistent_success = RpcStep::job("app.pull_images", "SUCCESS", Value::Null);
+        inconsistent_success.response.as_mut().unwrap()["result"][0]["error"] = json!("failed");
+        bad_steps.push(inconsistent_success);
+        let mut disconnected = RpcStep::job("app.pull_images", "RUNNING", Value::Null);
+        disconnected.response = Some(json!({"disconnect": true}));
+        bad_steps.push(disconnected);
+        let mut unresponsive = RpcStep::job("app.pull_images", "RUNNING", Value::Null);
+        unresponsive.response = None;
+        bad_steps.push(unresponsive);
         for step in bad_steps {
             let error = run_mock_workflow(
                 apps.clone(),
