@@ -263,7 +263,9 @@ are bounded by the RPC timeout. Catalog upgrades may request host-path
 snapshots; custom image pulls do not create backups automatically. No automatic
 rollback is implemented. A pinned Docker tag will not be changed to a new tag.
 
-Plex and Jellyfin are checked immediately before submission. Paused sessions
+Immediately before submission, check Plex for a Plex upgrade, Jellyfin for a
+Jellyfin upgrade and both for a configured shared dependency. Unrelated apps
+require no playback check. Paused sessions
 count as active. Failed authentication, malformed responses and unavailable
 media APIs cause deferral. A new playback session may still start after the check.
 
