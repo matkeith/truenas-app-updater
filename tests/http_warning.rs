@@ -44,7 +44,12 @@ fn only_non_loopback_http_warns_and_startup_continues() {
             assert!(logs.contains("Cannot open local updater lock"), "{logs}");
             for service in ["Plex", "Jellyfin"] {
                 let message = format!("{service} uses unencrypted HTTP");
-                let count = logs.matches(message.as_str()).count();
+                let mut count = 0;
+                for line in logs.lines().filter(|line| line.contains(&message)) {
+                    let level = line.split(']').next().unwrap().split_whitespace().last();
+                    assert_eq!(level, Some("WARN"), "{service}, {host}, debug={debug}");
+                    count += 1;
+                }
                 assert_eq!(count, usize::from(should_warn), "{host}, debug={debug}");
             }
         }
