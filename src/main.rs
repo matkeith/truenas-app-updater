@@ -38,6 +38,8 @@ struct CliArguments {
 struct UpdaterConfig {
     #[serde(default)]
     debug_logging: bool,
+    #[serde(default)]
+    allow_catalog_upgrades: bool,
     truenas: truenas::TrueNasConnectionConfig,
     plex: MediaServerConfig,
     jellyfin: MediaServerConfig,
@@ -322,9 +324,10 @@ async fn run_app_updater(cli_arguments: CliArguments) -> Result<()> {
         env!("CARGO_PKG_VERSION")
     );
     debug!(
-        "Configuration validated: allowlisted_apps={} shared_dependencies={} http_timeout_s={} rpc_timeout_s={} job_timeout_s={} health_timeout_s={}",
+        "Configuration validated: allowlisted_apps={} shared_dependencies={} allow_catalog_upgrades={} http_timeout_s={} rpc_timeout_s={} job_timeout_s={} health_timeout_s={}",
         updater_config.allowlist.len(),
         updater_config.shared_playback_dependencies.len(),
+        updater_config.allow_catalog_upgrades,
         updater_config.http_timeout_seconds,
         updater_config.rpc_timeout_seconds,
         updater_config.job_timeout_seconds,
@@ -445,6 +448,14 @@ where
             skipped_app_count += 1;
             continue;
         }
+        if !upgrade_candidate.custom_app && !updater_config.allow_catalog_upgrades {
+            info!(
+                "Skipping {}: catalog application upgrades disabled",
+                upgrade_candidate.id
+            );
+            skipped_app_count += 1;
+            continue;
+        }
         debug!(
             "Refreshing upgrade eligibility for app {:?}",
             upgrade_candidate.id
@@ -465,6 +476,14 @@ where
             skipped_app_count += 1;
             continue;
         };
+        if !application.custom_app && !updater_config.allow_catalog_upgrades {
+            info!(
+                "Skipping {}: catalog application upgrades disabled after refresh",
+                application.id
+            );
+            skipped_app_count += 1;
+            continue;
+        }
         if !is_app_upgrade_safe_for_playback(updater_config, http_client, &application).await {
             info!(
                 "Deferring {}: active or unverified playback",
@@ -575,6 +594,30 @@ mod tests {
             example_config.replace("debug_logging = false", "debug_logging = true");
         let verbose_config: UpdaterConfig = toml::from_str(&verbose_config).unwrap();
         assert!(verbose_config.debug_logging);
+    }
+
+    #[test]
+    fn catalog_upgrades_require_explicit_opt_in() {
+        let example_config = include_str!("../config.example.toml");
+        let default_config: UpdaterConfig = toml::from_str(example_config).unwrap();
+        assert!(!default_config.allow_catalog_upgrades);
+
+        let previous_config = example_config.replace("allow_catalog_upgrades = false\n", "");
+        let previous_config: UpdaterConfig = toml::from_str(&previous_config).unwrap();
+        assert!(!previous_config.allow_catalog_upgrades);
+
+        let opted_in_config = example_config.replace(
+            "allow_catalog_upgrades = false",
+            "allow_catalog_upgrades = true",
+        );
+        let opted_in_config: UpdaterConfig = toml::from_str(&opted_in_config).unwrap();
+        assert!(opted_in_config.allow_catalog_upgrades);
+
+        let invalid_config = example_config.replace(
+            "allow_catalog_upgrades = false",
+            "allow_catalog_upgrades = 1",
+        );
+        assert!(toml::from_str::<UpdaterConfig>(&invalid_config).is_err());
     }
 
     #[test]

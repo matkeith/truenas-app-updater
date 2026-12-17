@@ -3,6 +3,8 @@
 allowlist = ["sonarr", "radarr", "prowlarr", "tautulli", "sabnzbd", "seerr", "openspeedtest", "plex", "jellyfin"]
 shared_playback_dependencies = []
 snapshot_hostpaths = true
+# Opt in only for supervised catalog upgrades; false skips all non-custom apps.
+allow_catalog_upgrades = false
 # Enable verbose diagnostics (never logs API credentials or raw payloads).
 debug_logging = false
 http_timeout_seconds = 15

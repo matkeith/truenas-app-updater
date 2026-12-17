@@ -211,6 +211,7 @@ queries Plex and Jellyfin independently and exits nonzero if either is busy
 or unverified. Test idle, playing and paused sessions. Dry run is the default
 and never submits an upgrade. Set a conservative allowlist of exact app IDs.
 Apps needing manual action and apps not in RUNNING state are skipped.
+Catalog applications are also skipped by default, even if allowlisted.
 
 ## Live upgrades (only after testing)
 
@@ -235,8 +236,25 @@ cargo run --locked -- --apply
 These commands use config.toml in the current working directory by default.
 Use --config followed by the configuration path if it is stored elsewhere.
 
-Catalog upgrades use app.upgrade; custom apps and image-only updates use
-app.pull_images with redeploy enabled. The updater uses the default TrueNAS
+### Catalog upgrade safety
+
+The top-level setting `allow_catalog_upgrades` defaults to `false`, including
+when omitted from an existing configuration. With this setting disabled, all
+non-custom applications are skipped in both dry-run and live modes, even if
+allowlisted or reporting only image updates. The app type is checked again
+when eligibility is refreshed immediately before the playback check.
+Custom application upgrades are unaffected.
+
+TrueNAS 27.0.0 can stop a catalog application before pulling its target images.
+A registry failure can leave the application stopped despite the catalog version
+being updated. Keep catalog upgrades disabled for unattended runs
+(`allow_catalog_upgrades = false`). For a supervised catalog upgrade, explicitly
+set `allow_catalog_upgrades = true` in a separate private configuration, use a
+narrow allowlist, verify backups, and run a dry run before applying. The setting
+does not override the allowlist, eligibility or playback protection.
+
+Catalog version upgrades use app.upgrade; custom apps and opted-in catalog
+image-only updates use app.pull_images with redeploy enabled. The updater uses the default TrueNAS
 job-ID acknowledgement and polls core.get_jobs over the same authenticated
 WebSocket. It verifies the job ID, originating request ID, and method, waits
 for SUCCESS, validates the completed result, and then checks RUNNING state.
