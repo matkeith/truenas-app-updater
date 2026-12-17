@@ -469,6 +469,25 @@ mod workflow_tests {
         steps: Vec<RpcStep>,
         health_timeout_seconds: u64,
     ) -> Result<()> {
+        run_mock_workflow_with_catalog_policy(
+            initial_apps,
+            allowlist,
+            apply,
+            steps,
+            health_timeout_seconds,
+            false,
+        )
+        .await
+    }
+
+    async fn run_mock_workflow_with_catalog_policy(
+        initial_apps: Value,
+        allowlist: &[&str],
+        apply: bool,
+        steps: Vec<RpcStep>,
+        health_timeout_seconds: u64,
+        allow_catalog_upgrades: bool,
+    ) -> Result<()> {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let mock_server = tokio::spawn(async move {
@@ -531,6 +550,7 @@ mod workflow_tests {
         config.job_timeout_seconds = 8;
         config.health_timeout_seconds = health_timeout_seconds;
         config.snapshot_hostpaths = true;
+        config.allow_catalog_upgrades = allow_catalog_upgrades;
         let http_client = reqwest::Client::builder().no_proxy().build().unwrap();
         let installed_apps = client
             .fetch_installed_apps(Duration::from_secs(3))
@@ -580,16 +600,103 @@ mod workflow_tests {
         for args in [vec!["updater"], vec!["updater", "--dry-run"]] {
             let cli = CliArguments::try_parse_from(args).unwrap();
             assert!(!cli.apply);
-            run_mock_workflow(
+            run_mock_workflow_with_catalog_policy(
                 apps.clone(),
                 &["custom-app", "catalog-app"],
                 cli.apply,
                 vec![RpcStep::query(apps.clone()), RpcStep::query(apps.clone())],
                 3,
+                true,
             )
             .await
             .unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn disabled_catalog_policy_skips_catalog_and_image_only_updates() {
+        let mut catalog = application("catalog-app");
+        catalog["custom_app"] = json!(false);
+        let mut image_only = application("catalog-image-only");
+        image_only["custom_app"] = json!(false);
+        image_only["upgrade_available"] = json!(false);
+        let apps = json!([catalog, image_only, application("custom-app")]);
+        for apply in [false, true] {
+            let mut steps = vec![RpcStep::query(apps.clone())];
+            if apply {
+                steps.extend([
+                    RpcStep::pull_images("custom-app", Some(json!({"result": 2569}))),
+                    RpcStep::job("app.pull_images", "SUCCESS", Value::Null),
+                    RpcStep::query(apps.clone()),
+                ]);
+            }
+            run_mock_workflow(
+                apps.clone(),
+                &["catalog-app", "catalog-image-only", "custom-app"],
+                apply,
+                steps,
+                3,
+            )
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn disabled_catalog_policy_rechecks_refreshed_application_type() {
+        let original = application("changed-app");
+        let mut catalog = original.clone();
+        catalog["custom_app"] = json!(false);
+        for apply in [false, true] {
+            run_mock_workflow(
+                json!([original.clone()]),
+                &["changed-app"],
+                apply,
+                vec![RpcStep::query(json!([catalog.clone()]))],
+                3,
+            )
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn opted_in_catalog_policy_still_requires_allowlist() {
+        let mut catalog = application("catalog-app");
+        catalog["custom_app"] = json!(false);
+        run_mock_workflow_with_catalog_policy(
+            json!([catalog]),
+            &["other-app"],
+            true,
+            vec![],
+            3,
+            true,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn opted_in_catalog_image_only_update_uses_pull_images() {
+        let mut catalog = application("catalog-app");
+        catalog["custom_app"] = json!(false);
+        catalog["upgrade_available"] = json!(false);
+        let apps = json!([catalog]);
+        run_mock_workflow_with_catalog_policy(
+            apps.clone(),
+            &["catalog-app"],
+            true,
+            vec![
+                RpcStep::query(apps.clone()),
+                RpcStep::pull_images("catalog-app", Some(json!({"result": 2569}))),
+                RpcStep::job("app.pull_images", "SUCCESS", Value::Null),
+                RpcStep::query(apps),
+            ],
+            3,
+            true,
+        )
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
@@ -673,7 +780,7 @@ mod workflow_tests {
         let apps = json!([first, second]);
         let mut restarting = apps.clone();
         restarting[0]["state"] = json!("DEPLOYING");
-        run_mock_workflow(
+        run_mock_workflow_with_catalog_policy(
             apps.clone(),
             &["first-app", "catalog-app"],
             true,
@@ -691,6 +798,7 @@ mod workflow_tests {
                 RpcStep::query(apps),
             ],
             8,
+            true,
         )
         .await
         .unwrap();
