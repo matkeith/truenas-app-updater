@@ -217,22 +217,95 @@ where
         &mut self,
         application: &TrueNasApplication,
         snapshot_hostpaths: bool,
-        request_timeout: Duration,
+        rpc_timeout: Duration,
+        job_timeout: Duration,
     ) -> Result<()> {
         let (rpc_method, rpc_parameters) = application.build_upgrade_request(snapshot_hostpaths);
-        // TrueNAS 27 sends the final method result after a job completes,
-        // not the legacy immediate integer job ID.
-        let rpc_result = self
-            .send_rpc_request_and_wait_for_response(rpc_method, rpc_parameters, request_timeout)
+        let job_deadline = Instant::now() + job_timeout;
+        let request_id = self.next_request_id + 1;
+        // The default job-ID response is an acknowledgement, not job completion.
+        let submission_result = self
+            .send_rpc_request_and_wait_for_response(
+                rpc_method,
+                rpc_parameters,
+                rpc_timeout.min(job_timeout),
+            )
             .await?;
-        debug!(
-            "Upgrade RPC returned for app {:?}; validating result",
-            application.id
-        );
+        let job_id = submission_result
+            .as_u64()
+            .filter(|id| *id > 0)
+            .context("Unexpected upgrade acknowledgement; expected a positive job ID")?;
+        info!("{}: submitted TrueNAS job {job_id}", application.id);
+        let job_result = self
+            .wait_for_upgrade_job(job_id, request_id, rpc_method, rpc_timeout, job_deadline)
+            .await?;
         match rpc_method {
-            "app.pull_images" if rpc_result.is_null() => Ok(()),
-            "app.upgrade" if rpc_result["id"].as_str() == Some(application.id.as_str()) => Ok(()),
-            _ => bail!("Unexpected upgrade result; verify the job in TrueNAS before retrying"),
+            "app.pull_images" if job_result.is_null() => Ok(()),
+            "app.upgrade" if job_result["id"].as_str() == Some(application.id.as_str()) => Ok(()),
+            _ => bail!("Unexpected completed job result; inspect TrueNAS job {job_id}"),
+        }
+    }
+
+    async fn wait_for_upgrade_job(
+        &mut self,
+        job_id: u64,
+        submission_request_id: u64,
+        rpc_method: &str,
+        rpc_timeout: Duration,
+        job_deadline: Instant,
+    ) -> Result<Value> {
+        loop {
+            let remaining_time = job_deadline.saturating_duration_since(Instant::now());
+            if remaining_time.is_zero() {
+                bail!("TrueNAS job {job_id} timed out; it may still be running");
+            }
+            // Limit returned fields and never log raw job contents or errors.
+            let jobs = self
+                .send_rpc_request_and_wait_for_response(
+                    "core.get_jobs",
+                    json!([[["id", "=", job_id]], {
+                        "select": ["id", "message_ids", "method", "state", "result", "error"]
+                    }]),
+                    rpc_timeout.min(remaining_time),
+                )
+                .await
+                .with_context(|| format!("Cannot verify TrueNAS job {job_id}"))?;
+            let matching_jobs = jobs
+                .as_array()
+                .filter(|entries| entries.len() == 1)
+                .with_context(|| format!("Expected exactly one record for TrueNAS job {job_id}"))?;
+            let job = &matching_jobs[0];
+            if job["id"].as_u64() != Some(job_id)
+                || job["method"].as_str() != Some(rpc_method)
+                || !job["message_ids"]
+                    .as_array()
+                    .is_some_and(|ids| ids.contains(&json!(submission_request_id)))
+            {
+                bail!("TrueNAS job {job_id} does not match the submitted upgrade");
+            }
+            match job["state"].as_str() {
+                Some("WAITING" | "RUNNING") => {
+                    debug!("TrueNAS job {job_id}: state={}", job["state"]);
+                }
+                Some("SUCCESS") => {
+                    if job.get("error") != Some(&Value::Null) {
+                        bail!("TrueNAS job {job_id} reported an unexpected error on success");
+                    }
+                    let result = job
+                        .get("result")
+                        .cloned()
+                        .with_context(|| format!("TrueNAS job {job_id} has no result"))?;
+                    info!("TrueNAS job {job_id}: SUCCESS");
+                    return Ok(result);
+                }
+                Some("FAILED") => bail!("TrueNAS job {job_id}: FAILED; inspect TrueNAS Jobs"),
+                Some("ABORTED") => bail!("TrueNAS job {job_id}: ABORTED; inspect TrueNAS Jobs"),
+                _ => bail!("TrueNAS job {job_id} returned an unknown state"),
+            }
+            tokio::time::sleep(
+                Duration::from_secs(2).min(job_deadline.saturating_duration_since(Instant::now())),
+            )
+            .await;
         }
     }
 }
@@ -293,7 +366,7 @@ mod tests {
             for mock_response in [
                 json!({"jsonrpc":"2.0","method":"collection_update","params":{"msg":"added"}}),
                 json!({"jsonrpc":"2.0","id":999,"result":false}),
-                json!({"jsonrpc":"2.0","id":rpc_request["id"],"result":null}),
+                json!({"jsonrpc":"2.0","id":rpc_request["id"],"result":2569}),
             ] {
                 websocket_connection
                     .send(Message::Text(mock_response.to_string().into()))
@@ -317,7 +390,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(rpc_result.is_null());
+        assert_eq!(rpc_result, json!(2569));
         mock_server_task.await.unwrap();
     }
 }
@@ -359,7 +432,20 @@ mod workflow_tests {
             Self {
                 method: "app.upgrade",
                 parameters: json!([app_id, {"app_version": "latest", "snapshot_hostpaths": true}]),
-                response: Some(json!({"result": {"id": app_id}})),
+                response: Some(json!({"result": 2569})),
+            }
+        }
+
+        fn job(method: &str, state: &str, result: Value) -> Self {
+            Self {
+                method: "core.get_jobs",
+                parameters: json!([[["id", "=", 2569]], {
+                    "select": ["id", "message_ids", "method", "state", "result", "error"]
+                }]),
+                response: Some(json!({"result": [{
+                    "id": 2569, "message_ids": [], "method": method,
+                    "state": state, "result": result, "error": null
+                }]})),
             }
         }
     }
@@ -388,6 +474,7 @@ mod workflow_tests {
         let mock_server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut websocket = accept_async(stream).await.unwrap();
+            let mut upgrade_request_id = Value::Null;
             for step in std::iter::once(RpcStep::query(initial_apps)).chain(steps) {
                 let request = websocket
                     .next()
@@ -403,7 +490,21 @@ mod workflow_tests {
                     "Unexpected RPC parameters"
                 );
                 assert_eq!(request["jsonrpc"], "2.0");
+                if matches!(step.method, "app.pull_images" | "app.upgrade") {
+                    upgrade_request_id = request["id"].clone();
+                }
                 if let Some(mut response) = step.response {
+                    if response["disconnect"] == json!(true) {
+                        websocket.close(None).await.unwrap();
+                        return;
+                    }
+                    if step.method == "core.get_jobs" {
+                        if let Some(job) = response["result"].get_mut(0) {
+                            if job["message_ids"] == json!([]) {
+                                job["message_ids"] = json!([upgrade_request_id]);
+                            }
+                        }
+                    }
                     response["jsonrpc"] = json!("2.0");
                     response["id"] = request["id"].clone();
                     websocket
@@ -427,7 +528,7 @@ mod workflow_tests {
             toml::from_str(include_str!("../config.example.toml")).unwrap();
         config.allowlist = allowlist.iter().map(|app| (*app).to_owned()).collect();
         config.rpc_timeout_seconds = 3;
-        config.job_timeout_seconds = 1;
+        config.job_timeout_seconds = 8;
         config.health_timeout_seconds = health_timeout_seconds;
         config.snapshot_hostpaths = true;
         let http_client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -460,7 +561,8 @@ mod workflow_tests {
             true,
             vec![
                 RpcStep::query(apps.clone()),
-                RpcStep::pull_images("allowed-app", Some(json!({"result": null}))),
+                RpcStep::pull_images("allowed-app", Some(json!({"result": 2569}))),
+                RpcStep::job("app.pull_images", "SUCCESS", Value::Null),
                 RpcStep::query(apps),
             ],
             3,
@@ -543,7 +645,8 @@ mod workflow_tests {
         let apps = json!([application("first-app"), application("second-app")]);
         for response in [
             Some(json!({"error": {"code": -32000, "message": "mock failure"}})),
-            Some(json!({"result": 123})),
+            Some(json!({"result": null})),
+            Some(json!({"result": -1})),
             None,
         ] {
             let error = run_mock_workflow(
@@ -576,11 +679,15 @@ mod workflow_tests {
             true,
             vec![
                 RpcStep::query(apps.clone()),
-                RpcStep::pull_images("first-app", Some(json!({"result": null}))),
+                RpcStep::pull_images("first-app", Some(json!({"result": 2569}))),
+                RpcStep::job("app.pull_images", "WAITING", Value::Null),
+                RpcStep::job("app.pull_images", "RUNNING", Value::Null),
+                RpcStep::job("app.pull_images", "SUCCESS", Value::Null),
                 RpcStep::query(restarting),
                 RpcStep::query(apps.clone()),
                 RpcStep::query(apps.clone()),
                 RpcStep::catalog_upgrade("catalog-app"),
+                RpcStep::job("app.upgrade", "SUCCESS", json!({"id": "catalog-app"})),
                 RpcStep::query(apps),
             ],
             8,
@@ -600,7 +707,8 @@ mod workflow_tests {
             true,
             vec![
                 RpcStep::query(apps),
-                RpcStep::pull_images("first-app", Some(json!({"result": null}))),
+                RpcStep::pull_images("first-app", Some(json!({"result": 2569}))),
+                RpcStep::job("app.pull_images", "SUCCESS", Value::Null),
                 RpcStep::query(restarting),
             ],
             1,
@@ -621,7 +729,8 @@ mod workflow_tests {
             true,
             vec![
                 RpcStep::query(apps),
-                RpcStep::pull_images("first-app", Some(json!({"result": null}))),
+                RpcStep::pull_images("first-app", Some(json!({"result": 2569}))),
+                RpcStep::job("app.pull_images", "SUCCESS", Value::Null),
                 RpcStep {
                     method: "app.query",
                     parameters: json!([]),
@@ -633,6 +742,83 @@ mod workflow_tests {
         .await
         .unwrap_err();
         assert!(error.to_string().contains("TrueNAS app.query failed"));
+    }
+
+    #[tokio::test]
+    async fn unsuccessful_or_malformed_jobs_abort_before_next_application() {
+        let apps = json!([application("first-app"), application("second-app")]);
+        let mut bad_steps = vec![
+            RpcStep::job("app.pull_images", "FAILED", Value::Null),
+            RpcStep::job("app.pull_images", "ABORTED", Value::Null),
+            RpcStep::job("app.pull_images", "UNKNOWN", Value::Null),
+            RpcStep::job("app.upgrade", "SUCCESS", Value::Null),
+            RpcStep::job("app.pull_images", "SUCCESS", json!(true)),
+        ];
+        let mut missing_job = RpcStep::job("app.pull_images", "SUCCESS", Value::Null);
+        missing_job.response = Some(json!({"result": []}));
+        bad_steps.push(missing_job);
+        let mut wrong_id = RpcStep::job("app.pull_images", "SUCCESS", Value::Null);
+        wrong_id.response.as_mut().unwrap()["result"][0]["id"] = json!(9999);
+        bad_steps.push(wrong_id);
+        let mut wrong_request = RpcStep::job("app.pull_images", "SUCCESS", Value::Null);
+        wrong_request.response.as_mut().unwrap()["result"][0]["message_ids"] = json!([9999]);
+        bad_steps.push(wrong_request);
+        let mut missing_result = RpcStep::job("app.pull_images", "SUCCESS", Value::Null);
+        missing_result.response.as_mut().unwrap()["result"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("result");
+        bad_steps.push(missing_result);
+        let mut rpc_failure = RpcStep::job("app.pull_images", "RUNNING", Value::Null);
+        rpc_failure.response = Some(json!({"error": {"code": -32000}}));
+        bad_steps.push(rpc_failure);
+        let mut inconsistent_success = RpcStep::job("app.pull_images", "SUCCESS", Value::Null);
+        inconsistent_success.response.as_mut().unwrap()["result"][0]["error"] = json!("failed");
+        bad_steps.push(inconsistent_success);
+        let mut disconnected = RpcStep::job("app.pull_images", "RUNNING", Value::Null);
+        disconnected.response = Some(json!({"disconnect": true}));
+        bad_steps.push(disconnected);
+        let mut unresponsive = RpcStep::job("app.pull_images", "RUNNING", Value::Null);
+        unresponsive.response = None;
+        bad_steps.push(unresponsive);
+        for step in bad_steps {
+            let error = run_mock_workflow(
+                apps.clone(),
+                &["first-app", "second-app"],
+                true,
+                vec![
+                    RpcStep::query(apps.clone()),
+                    RpcStep::pull_images("first-app", Some(json!({"result": 2569}))),
+                    step,
+                ],
+                3,
+            )
+            .await
+            .unwrap_err();
+            assert!(error.to_string().contains("Upgrade of first-app failed"));
+        }
+    }
+
+    #[tokio::test]
+    async fn running_job_timeout_aborts_before_next_application() {
+        let apps = json!([application("first-app"), application("second-app")]);
+        let error = run_mock_workflow(
+            apps.clone(),
+            &["first-app", "second-app"],
+            true,
+            vec![
+                RpcStep::query(apps),
+                RpcStep::pull_images("first-app", Some(json!({"result": 2569}))),
+                RpcStep::job("app.pull_images", "RUNNING", Value::Null),
+                RpcStep::job("app.pull_images", "RUNNING", Value::Null),
+                RpcStep::job("app.pull_images", "RUNNING", Value::Null),
+                RpcStep::job("app.pull_images", "RUNNING", Value::Null),
+            ],
+            3,
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("job 2569 timed out"));
     }
 
     #[test]
