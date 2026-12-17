@@ -433,11 +433,19 @@ fn acquire_execution_lock(config_path: &Path) -> Result<fs::File> {
     Ok(execution_lock)
 }
 
+fn schedule_shared_dependencies_last(
+    applications: &mut [truenas::TrueNasApplication],
+    shared_dependencies: &[String],
+) {
+    // Stable sorting preserves TrueNAS order within each group.
+    applications.sort_by_key(|application| shared_dependencies.contains(&application.id));
+}
+
 async fn run_upgrade_workflow<Transport>(
     updater_config: &UpdaterConfig,
     http_client: &reqwest::Client,
     truenas_client: &mut truenas::TrueNasApiClient<Transport>,
-    installed_apps: Vec<truenas::TrueNasApplication>,
+    mut installed_apps: Vec<truenas::TrueNasApplication>,
     apply: bool,
 ) -> Result<()>
 where
@@ -456,6 +464,10 @@ where
     let mut planned_upgrade_count = 0;
     let mut deferred_app_count = 0;
     let mut skipped_app_count = 0;
+    schedule_shared_dependencies_last(
+        &mut installed_apps,
+        &updater_config.shared_playback_dependencies,
+    );
     for upgrade_candidate in installed_apps {
         let is_allowlisted = updater_config.allowlist.contains(&upgrade_candidate.id);
         let is_eligible = upgrade_candidate.is_eligible_for_upgrade();
@@ -625,6 +637,42 @@ mod tests {
         ] {
             assert!(!uses_plaintext_network_http(url));
         }
+    }
+
+    fn ordered_ids(dependencies: &[&str]) -> Vec<String> {
+        let mut apps = ["proxy", "plex", "gateway", "jellyfin"].map(|id| {
+            truenas::TrueNasApplication {
+                id: id.into(),
+                name: "display name".into(),
+                state: "RUNNING".into(),
+                custom_app: true,
+                upgrade_available: true,
+                image_updates_available: false,
+                action_required: false,
+            }
+        });
+        let ids: Vec<String> = dependencies.iter().map(|id| id.to_string()).collect();
+        schedule_shared_dependencies_last(&mut apps, &ids);
+        apps.map(|app| app.id).into()
+    }
+
+    #[test]
+    fn configured_dependencies_follow_regular_apps_in_stable_order() {
+        assert_eq!(
+            ordered_ids(&["gateway", "proxy"]),
+            ["plex", "jellyfin", "proxy", "gateway"]
+        );
+        assert_eq!(
+            ordered_ids(&["proxy"]),
+            ["plex", "gateway", "jellyfin", "proxy"]
+        );
+    }
+
+    #[test]
+    fn empty_or_unmatched_dependencies_preserve_order() {
+        let original = ["proxy", "plex", "gateway", "jellyfin"];
+        assert_eq!(ordered_ids(&[]), original);
+        assert_eq!(ordered_ids(&["missing"]), original);
     }
 
     #[test]
