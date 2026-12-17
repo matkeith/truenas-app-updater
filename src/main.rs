@@ -640,8 +640,8 @@ mod tests {
     }
 
     fn ordered_ids(dependencies: &[&str]) -> Vec<String> {
-        let mut apps = ["proxy", "plex", "gateway", "jellyfin"].map(|id| {
-            truenas::TrueNasApplication {
+        let mut apps =
+            ["proxy", "plex", "gateway", "jellyfin"].map(|id| truenas::TrueNasApplication {
                 id: id.into(),
                 name: "display name".into(),
                 state: "RUNNING".into(),
@@ -649,8 +649,7 @@ mod tests {
                 upgrade_available: true,
                 image_updates_available: false,
                 action_required: false,
-            }
-        });
+            });
         let ids: Vec<String> = dependencies.iter().map(|id| id.to_string()).collect();
         schedule_shared_dependencies_last(&mut apps, &ids);
         apps.map(|app| app.id).into()
