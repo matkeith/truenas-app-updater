@@ -353,19 +353,7 @@ async fn run_app_updater(cli_arguments: CliArguments) -> Result<()> {
         return Ok(());
     }
 
-    // Hold the lock for the lifetime of the invocation; do not truncate it.
-    debug!("Acquiring local execution lock");
-    let execution_lock_path = config_path.with_extension("toml.lock");
-    let execution_lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(execution_lock_path)
-        .context("Cannot open local updater lock")?;
-    FileExt::try_lock_exclusive(&execution_lock)
-        .context("Another local updater may already be running")?;
-    debug!("Local execution lock acquired");
+    let _execution_lock = acquire_execution_lock(&config_path)?;
 
     let rpc_timeout = Duration::from_secs(updater_config.rpc_timeout_seconds);
     let mut truenas_client =
@@ -388,9 +376,48 @@ async fn run_app_updater(cli_arguments: CliArguments) -> Result<()> {
         return Ok(());
     }
 
+    run_upgrade_workflow(
+        &updater_config,
+        &http_client,
+        &mut truenas_client,
+        installed_apps,
+        cli_arguments.apply,
+    )
+    .await
+}
+
+fn acquire_execution_lock(config_path: &Path) -> Result<fs::File> {
+    // Hold the lock for the lifetime of the invocation; do not truncate it.
+    debug!("Acquiring local execution lock");
+    let execution_lock_path = config_path.with_extension("toml.lock");
+    let execution_lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(execution_lock_path)
+        .context("Cannot open local updater lock")?;
+    FileExt::try_lock_exclusive(&execution_lock)
+        .context("Another local updater may already be running")?;
+    debug!("Local execution lock acquired");
+
+    Ok(execution_lock)
+}
+
+async fn run_upgrade_workflow<Transport>(
+    updater_config: &UpdaterConfig,
+    http_client: &reqwest::Client,
+    truenas_client: &mut truenas::TrueNasApiClient<Transport>,
+    installed_apps: Vec<truenas::TrueNasApplication>,
+    apply: bool,
+) -> Result<()>
+where
+    Transport: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let rpc_timeout = Duration::from_secs(updater_config.rpc_timeout_seconds);
     info!(
         "{}",
-        if cli_arguments.apply {
+        if apply {
             "LIVE update mode"
         } else {
             "DRY RUN (no changes)"
@@ -438,7 +465,7 @@ async fn run_app_updater(cli_arguments: CliArguments) -> Result<()> {
             skipped_app_count += 1;
             continue;
         };
-        if !is_app_upgrade_safe_for_playback(&updater_config, &http_client, &application).await {
+        if !is_app_upgrade_safe_for_playback(updater_config, http_client, &application).await {
             info!(
                 "Deferring {}: active or unverified playback",
                 application.id
@@ -447,7 +474,7 @@ async fn run_app_updater(cli_arguments: CliArguments) -> Result<()> {
             continue;
         }
         let (rpc_method, _) = application.build_upgrade_request(updater_config.snapshot_hostpaths);
-        if !cli_arguments.apply {
+        if !apply {
             info!("Would update {} via {rpc_method}", application.id);
             planned_upgrade_count += 1;
             continue;
