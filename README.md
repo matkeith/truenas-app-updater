@@ -265,9 +265,24 @@ rollback is implemented. A pinned Docker tag will not be changed to a new tag.
 
 Plex and Jellyfin are checked immediately before submission. Paused sessions
 count as active. Failed authentication, malformed responses and unavailable
-media APIs cause deferral. Configure shared_playback_dependencies to protect
-apps such as reverse proxies that should wait until both servers are idle.
-A new playback session may still start after the check.
+media APIs cause deferral. A new playback session may still start after the check.
+
+### Upgrade shared playback dependencies last
+
+If both servers rely on Nginx, set the top-level entry in your private
+configuration to the exact TrueNAS app ID shown by `--list-apps`. For example,
+
+```toml
+shared_playback_dependencies = ["nginx"]
+```
+
+Both dry runs and live runs process regular apps first and shared dependencies
+last. Each group keeps the order returned by TrueNAS. An empty list leaves
+the order unchanged. Listing an app here does not add it to the allowlist.
+
+Before upgrading a shared dependency, the updater checks playback again.
+Both Plex and Jellyfin must be confirmed idle. If either is busy or cannot
+be checked, the updater defers the dependency.
 
 An uncertain or failed upgrade stops the run. A timed-out job may continue on
 TrueNAS; inspect Jobs before rerunning. The lock prevents overlapping processes
