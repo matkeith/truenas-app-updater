@@ -389,10 +389,19 @@ mod workflow_tests {
             let (stream, _) = listener.accept().await.unwrap();
             let mut websocket = accept_async(stream).await.unwrap();
             for step in std::iter::once(RpcStep::query(initial_apps)).chain(steps) {
-                let request = websocket.next().await.unwrap().unwrap().into_text().unwrap();
+                let request = websocket
+                    .next()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .into_text()
+                    .unwrap();
                 let request: Value = serde_json::from_str(request.as_ref()).unwrap();
                 assert_eq!(request["method"], step.method, "Unexpected RPC method");
-                assert_eq!(request["params"], step.parameters, "Unexpected RPC parameters");
+                assert_eq!(
+                    request["params"], step.parameters,
+                    "Unexpected RPC parameters"
+                );
                 assert_eq!(request["jsonrpc"], "2.0");
                 if let Some(mut response) = step.response {
                     response["jsonrpc"] = json!("2.0");
@@ -598,7 +607,9 @@ mod workflow_tests {
         )
         .await
         .unwrap_err();
-        assert!(error.to_string().contains("first-app did not return to RUNNING"));
+        assert!(error
+            .to_string()
+            .contains("first-app did not return to RUNNING"));
     }
 
     #[tokio::test]
@@ -626,7 +637,10 @@ mod workflow_tests {
 
     #[test]
     fn execution_lock_rejects_overlapping_acquisitions_and_can_be_reacquired() {
-        let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let directory = std::env::temp_dir().join(format!(
             "truenas-app-updater-lock-test-{}-{unique}",
             std::process::id()
