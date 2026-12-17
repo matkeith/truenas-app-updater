@@ -26,8 +26,6 @@ These terms describe the [updater’s current behavior](../src/main.rs). See [AD
 | Jellyfin alone | Jellyfin |
 | Unrelated app | None |
 
-**Open policy question.** ADR 0001 calls for both servers to be idle before every submission. The table describes the narrower checks implemented in `is_app_upgrade_safe_for_playback`.
-
 **Fail-safe behavior** means withholding an upgrade when a required playback check cannot confirm idle status. If an upgrade job fails or its outcome is uncertain, the updater stops the run. A timeout does not prove the job stopped on TrueNAS.
 
 ## Run modes and results
