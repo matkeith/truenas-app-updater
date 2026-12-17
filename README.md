@@ -136,7 +136,8 @@ on Linux, `.\truenas-app-updater.exe --debug --dry-run` on Windows, or
 `cargo run --locked -- --debug --dry-run` when developing from source.
 Logs include UTC timestamps and severity and are written to stderr; the
 application list remains on stdout. Debug logs include RPC method names,
-request IDs, timings, session counts, app eligibility and health checks.
+request IDs, timings, session counts, app eligibility, job IDs and states,
+and health checks.
 Third-party wire logging is disabled; API credentials, URLs, request parameters,
 raw response bodies and playback titles are not logged by the logging code.
 
@@ -206,9 +207,12 @@ These commands use config.toml in the current working directory by default.
 Use --config followed by the configuration path if it is stored elsewhere.
 
 Catalog upgrades use app.upgrade; custom apps and image-only updates use
-app.pull_images with redeploy enabled. TrueNAS 27 returns the final result
-of the job on the original JSON-RPC request. The updater waits for that
-result and then checks RUNNING state. Catalog upgrades may request host-path
+app.pull_images with redeploy enabled. The updater uses the default TrueNAS
+job-ID acknowledgement and polls core.get_jobs over the same authenticated
+WebSocket. It verifies the job ID, originating request ID, and method, waits
+for SUCCESS, validates the completed result, and then checks RUNNING state.
+The configured job timeout covers submission and monitoring; individual RPCs
+are bounded by the RPC timeout. Catalog upgrades may request host-path
 snapshots; custom image pulls do not create backups automatically. No automatic
 rollback is implemented. A pinned Docker tag will not be changed to a new tag.
 
