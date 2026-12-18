@@ -3,17 +3,20 @@ use futures_util::{SinkExt, StreamExt};
 use log::{debug, info};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{net::{IpAddr, SocketAddr}, time::Duration};
 use tokio::{
     net::TcpStream,
     time::{timeout, Instant},
 };
-use tokio_tungstenite::{connect_async, tungstenite::Message, MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::{client_async_tls_with_config, connect_async, tungstenite::Message, MaybeTlsStream, WebSocketStream};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrueNasConnectionConfig {
     pub url: String,
+    /// Optional TCP destination; the URL hostname still controls TLS SNI and certificate verification.
+    #[serde(default)]
+    pub connect_address: Option<IpAddr>,
     pub username: String,
     pub api_key: String,
 }
@@ -92,15 +95,38 @@ impl TrueNasApiClient {
             "Opening TrueNAS WebSocket; timeout_s={}",
             request_timeout.as_secs()
         );
-        let (websocket_connection, _) = timeout(
-            request_timeout,
-            connect_async(connection_config.url.as_str()),
-        )
+        let websocket_connection = timeout(request_timeout, async {
+            if let Some(connection_ip) = connection_config.connect_address {
+                // Connect to the requested IP, but give tungstenite the original URL.
+                // rustls then uses that URL's hostname for SNI and certificate validation.
+                let endpoint = reqwest::Url::parse(&connection_config.url)
+                    .map_err(|_| anyhow!("Invalid TrueNAS URL"))?;
+                let port = endpoint
+                    .port_or_known_default()
+                    .context("Missing TrueNAS WebSocket port")?;
+                let socket_address = SocketAddr::new(connection_ip, port);
+                debug!("Using configured TrueNAS TCP address override");
+                let tcp_stream = TcpStream::connect(socket_address)
+                    .await
+                    .map_err(|_| anyhow!("TrueNAS TCP connection failed"))?;
+                let (websocket, _) = client_async_tls_with_config(
+                    connection_config.url.as_str(),
+                    tcp_stream,
+                    None,
+                    None,
+                )
+                .await
+                .map_err(|_| anyhow!("TrueNAS TLS/WebSocket handshake failed"))?;
+                Ok(websocket)
+            } else {
+                let (websocket, _) = connect_async(connection_config.url.as_str())
+                    .await
+                    .map_err(|_| anyhow!("TrueNAS WebSocket connection failed"))?;
+                Ok(websocket)
+            }
+        })
         .await
-        .map_err(|_| anyhow!("TrueNAS connection timed out"))?
-        .map_err(|_| {
-            anyhow!("TrueNAS WebSocket connection failed (check URL, network and TLS trust)")
-        })?;
+        .map_err(|_| anyhow!("TrueNAS connection timed out"))??;
         debug!(
             "TrueNAS TLS/WebSocket handshake completed; elapsed_ms={}",
             connection_started.elapsed().as_millis()
@@ -326,6 +352,43 @@ mod tests {
         assert!(validate_api_endpoint_url("ws://nas.example/api/v27.0.0").is_err());
         assert!(validate_api_endpoint_url("wss://user:secret@nas.example/api/v27.0.0").is_err());
         assert!(validate_api_endpoint_url("wss://nas.example/api/v27.0.0?token=secret").is_err());
+    }
+
+    #[test]
+    fn tcp_override_accepts_ipv4_ipv6_and_remains_optional() {
+        fn parse_config(extra: &str) -> Result<TrueNasConnectionConfig, toml::de::Error> {
+            toml::from_str(&format!(
+                "url = \"wss://truenas.example:8443/api/v27.0.0\"\\nusername = \"updater\"\\napi_key = \"test-key\"\\n{extra}"
+            ).replace("\\n", "\n"))
+        }
+
+        assert_eq!(parse_config("").unwrap().connect_address, None);
+        assert_eq!(
+            parse_config("connect_address = \"192.168.1.21\"").unwrap().connect_address,
+            Some("192.168.1.21".parse().unwrap())
+        );
+        assert_eq!(
+            parse_config("connect_address = \"::1\"").unwrap().connect_address,
+            Some("::1".parse().unwrap())
+        );
+        assert!(parse_config("connect_address = \"not-an-ip\"").is_err());
+        assert!(parse_config("connect_address = \"truenas.example\"").is_err());
+    }
+
+    #[test]
+    fn override_preserves_original_hostname_and_configured_port() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+        let url = "wss://truenas.example:8443/api/v27.0.0";
+        validate_api_endpoint_url(url).unwrap();
+        let request = url.into_client_request().unwrap();
+        assert_eq!(request.uri().host(), Some("truenas.example"));
+        assert_eq!(request.uri().port_u16(), Some(8443));
+        let endpoint = reqwest::Url::parse(url).unwrap();
+        let address = SocketAddr::new("192.168.1.21".parse().unwrap(), endpoint.port_or_known_default().unwrap());
+        assert_eq!(address.to_string(), "192.168.1.21:8443");
+        // The TCP destination is deliberately separate from the original WSS URI.
+        assert_eq!(request.uri().to_string(), url);
     }
 
     #[test]
