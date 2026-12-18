@@ -15,6 +15,9 @@ health_timeout_seconds = 120
 [truenas]
 # Pin the stable API version; /api/current is intentionally not accepted.
 url = "wss://truenas.example.local/api/v27.0.0"
+# Optional: connect TCP directly to this IPv4/IPv6 address, preserving the URL hostname for TLS.
+# Useful when TrueNAS resolves its own management hostname to an unbound loopback IP.
+# connect_address = "192.168.1.21"
 username = "app-updater"
 api_key = "REPLACE_ME"
 
