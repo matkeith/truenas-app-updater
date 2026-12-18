@@ -3,12 +3,18 @@ use futures_util::{SinkExt, StreamExt};
 use log::{debug, info};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{net::{IpAddr, SocketAddr}, time::Duration};
+use std::{
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
 use tokio::{
     net::TcpStream,
     time::{timeout, Instant},
 };
-use tokio_tungstenite::{client_async_tls_with_config, connect_async, tungstenite::Message, MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::{
+    client_async_tls_with_config, connect_async, tungstenite::Message, MaybeTlsStream,
+    WebSocketStream,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -117,7 +123,7 @@ impl TrueNasApiClient {
                 )
                 .await
                 .map_err(|_| anyhow!("TrueNAS TLS/WebSocket handshake failed"))?;
-                Ok(websocket)
+                Ok::<_, anyhow::Error>(websocket)
             } else {
                 let (websocket, _) = connect_async(connection_config.url.as_str())
                     .await
@@ -364,11 +370,15 @@ mod tests {
 
         assert_eq!(parse_config("").unwrap().connect_address, None);
         assert_eq!(
-            parse_config("connect_address = \"192.168.1.21\"").unwrap().connect_address,
+            parse_config("connect_address = \"192.168.1.21\"")
+                .unwrap()
+                .connect_address,
             Some("192.168.1.21".parse().unwrap())
         );
         assert_eq!(
-            parse_config("connect_address = \"::1\"").unwrap().connect_address,
+            parse_config("connect_address = \"::1\"")
+                .unwrap()
+                .connect_address,
             Some("::1".parse().unwrap())
         );
         assert!(parse_config("connect_address = \"not-an-ip\"").is_err());
@@ -385,7 +395,10 @@ mod tests {
         assert_eq!(request.uri().host(), Some("truenas.example"));
         assert_eq!(request.uri().port_u16(), Some(8443));
         let endpoint = reqwest::Url::parse(url).unwrap();
-        let address = SocketAddr::new("192.168.1.21".parse().unwrap(), endpoint.port_or_known_default().unwrap());
+        let address = SocketAddr::new(
+            "192.168.1.21".parse().unwrap(),
+            endpoint.port_or_known_default().unwrap(),
+        );
         assert_eq!(address.to_string(), "192.168.1.21:8443");
         // The TCP destination is deliberately separate from the original WSS URI.
         assert_eq!(request.uri().to_string(), url);
