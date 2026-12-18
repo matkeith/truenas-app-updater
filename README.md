@@ -149,6 +149,55 @@ config.toml, config.local.toml, config.private.toml, secrets/, common key
 extensions, and runtime lock files. Git ignore does not protect already
 tracked or force-added files. Rotate any accidentally committed credentials.
 
+## Running on TrueNAS with a separate TCP connection address
+
+Some TrueNAS hosts resolve their management hostname to `127.0.0.1` through
+a generated `/etc/hosts` entry while the HTTPS management service listens only
+on a specific LAN interface. In that configuration, a WebSocket URL such as
+`wss://truenas.example.local/api/v27.0.0` may fail with "connection refused"
+when the updater runs **on TrueNAS**, even though the same URL works from
+another machine.
+
+The optional `connect_address` setting connects the **TCP socket** to a
+literal IPv4 or IPv6 address while retaining the hostname and port from `url`
+for the WebSocket request and TLS SNI/certificate verification:
+
+```toml
+[truenas]
+url = "wss://truenas.example.local/api/v27.0.0"
+connect_address = "192.168.1.21"
+username = "app-updater"
+api_key = "REPLACE_ME"
+```
+
+The example IP is illustrative; use the actual management-interface address.
+Both `192.168.1.21` and `::1` are valid forms. This setting accepts **IP
+literals only**, not hostnames, and the URL remains mandatory. The URL's port
+is used (normally 443, or a port explicitly specified in the URL).
+Omit `connect_address` to retain the previous standard DNS-resolution behavior.
+
+This is useful when a host's local name resolution maps the management hostname
+to an interface where nothing listens. It does **not** disable TLS verification,
+change the certificate's hostname requirements, or configure TrueNAS's GUI
+listeners. A trusted certificate valid for the URL hostname is still required.
+Do not change the system hostname, edit TrueNAS-generated `/etc/hosts`, or
+bind the GUI to all interfaces merely to work around this issue; doing so can
+conflict with other services (including Docker-hosted HTTPS listeners).
+The address override is a deployment-specific workaround, not required for
+normal remote clients.
+
+Before setting the override, verify the TCP endpoint and certificate, replacing
+the example values with those of your TrueNAS installation:
+
+```sh
+curl -v --resolve truenas.example.local:443:192.168.1.21 \
+  https://truenas.example.local/api/v27.0.0 -o /dev/null
+```
+
+A response such as HTTP 400 can be expected from an ordinary HTTP request to a
+WebSocket-only API. What matters for this check is successful connection and
+certificate verification. Then run `--debug --dry-run` before any live upgrade.
+
 ## Logging
 
 Normal INFO, WARN, and ERROR logs are enabled by default. To enable more verbose
